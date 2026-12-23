@@ -22,6 +22,17 @@ const EVENT_COLORS = { exacte: '#2e9e6a', approximative: '#e09a2c', fourchette: 
 const CHAPTER_COLORS = ['#5b5bd6', '#2e9e6a', '#e09a2c', '#d14343', '#0ea5b7', '#8b5cf6', '#c2649a', '#6b7280'];
 const CURVE_COLORS = ['#d14343', '#5b5bd6', '#e09a2c', '#0ea5b7', '#8b5cf6', '#c2649a'];
 
+function coalesceRedraw(callback) {
+  let pending = false;
+  return () => {
+    if (pending) return;
+    pending = true;
+    const run = () => { pending = false; callback(); };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  };
+}
+
 function chapterSpan(c) {
   const inf = parseISO(c.debut);
   if (inf === null) return null;
@@ -359,8 +370,9 @@ function renderTimeline() {
     }
     svg.innerHTML = out;
   }
-  f.redraw = draw;
-  state.refreshView = () => { fillSelects(); draw(); renderChapters(); };
+  const scheduleDraw = coalesceRedraw(draw);
+  f.redraw = scheduleDraw;
+  state.refreshView = () => { fillSelects(); scheduleDraw(); renderChapters(); };
   draw();
   renderChapters();
 
@@ -388,26 +400,26 @@ function renderTimeline() {
     let n0 = center - (center - f.t0) * factor, n1 = center + (f.t1 - center) * factor;
     if (n1 - n0 < minSpan) { const m = (n0 + n1) / 2; n0 = m - minSpan / 2; n1 = m + minSpan / 2; }
     if (n1 - n0 > maxSpan) { const m = (n0 + n1) / 2; n0 = m - maxSpan / 2; n1 = m + maxSpan / 2; }
-    f.t0 = n0; f.t1 = n1; draw();
+    f.t0 = n0; f.t1 = n1; scheduleDraw();
   }
   $('z-in').addEventListener('click', () => zoom(0.7));
   $('z-out').addEventListener('click', () => zoom(1.4));
-  $('z-all').addEventListener('click', () => { frameTimeline(); draw(); });
+  $('z-all').addEventListener('click', () => { frameTimeline(); scheduleDraw(); });
 
-  for (const [id, key] of FIELDS) $(id).addEventListener('input', (e) => { f[key] = e.target.value; draw(); });
+  for (const [id, key] of FIELDS) $(id).addEventListener('input', (e) => { f[key] = e.target.value; scheduleDraw(); });
   $('f-reset').addEventListener('click', () => { for (const [, key] of FIELDS) f[key] = ''; renderTimeline(); });
   app.querySelectorAll('[data-dispo]').forEach(b => b.addEventListener('click', () => {
     f.layout = b.dataset.dispo;
     app.querySelectorAll('[data-dispo]').forEach(x => { x.classList.toggle('actif', x === b); x.setAttribute('aria-checked', x === b); });
-    draw();
+    scheduleDraw();
   }));
   $('f-courbe').addEventListener('change', (e) => {
     f.curve = e.target.checked;
     $('f-courbe-emo').hidden = !f.curve; $('f-courbe-hum-l').hidden = !f.curve;
-    draw();
+    scheduleDraw();
   });
-  $('f-courbe-emo').addEventListener('input', (e) => { f.curveEmotion = e.target.value; draw(); });
-  $('f-courbe-hum').addEventListener('change', (e) => { f.curveMood = e.target.checked; draw(); });
+  $('f-courbe-emo').addEventListener('input', (e) => { f.curveEmotion = e.target.value; scheduleDraw(); });
+  $('f-courbe-hum').addEventListener('change', (e) => { f.curveMood = e.target.checked; scheduleDraw(); });
 }
 
 // drag to pan (mouse, finger, stylus): listeners attached only once

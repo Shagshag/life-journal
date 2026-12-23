@@ -83,8 +83,12 @@ When automated tests are present, run `npm test` before committing. Integration 
 
 ## Browser performance
 
+- Treat `state.journal` and its entities as immutable between reloads; replace the journal object rather than mutating indexed data in place.
 - Coalesce high-frequency SVG redraws with `requestAnimationFrame`.
 - Cache derived dates and ID lookups; avoid repeated full-collection scans in render loops.
+- Debounce high-frequency text input with generation invalidation, while keeping filter state current for immediate exports.
+- Bound generated SVG node counts and aggregate long histories without changing exact statistics.
+- Build expensive option lists lazily and share them across repeated renders.
 - Limit rendering to visible timeline items and paginate large result sets when measurements show a need.
 - Avoid repeated full-journal network transfers and offline re-encryption when a local patch is sufficient.
 

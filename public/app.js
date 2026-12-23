@@ -18,6 +18,9 @@ const state = {
   },
   refreshView: null,             // light refresh of the current view (otherwise: route())
 };
+let viewGeneration = 0;
+let searchTimer = null;
+const SEARCH_DEBOUNCE_MS = 120;
 
 const app = document.getElementById('app');
 const saveState = document.getElementById('save-state');
@@ -132,13 +135,41 @@ function toast(msg, action) {
 }
 
 // ---------- suggestions (autocompletion) ----------
-function frequencies(list) {
-  const m = new Map();
-  for (const x of list) { const k = x.trim(); if (k) m.set(k, (m.get(k) || 0) + 1); }
-  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], getCurrentLanguage())).map(x => x[0]);
+let indexedJournal = null;
+let indexCache = null;
+function journalIndex() {
+  // Reloads replace the journal object; entities are never mutated in place.
+  if (indexedJournal === state.journal) return indexCache;
+  const byId = (list) => {
+    const map = new Map();
+    for (const item of list) if (!map.has(item.id)) map.set(item.id, item);
+    return map;
+  };
+  const persons = byId(state.journal.persons);
+  const events = byId(state.journal.events);
+  const personEvents = new Map();
+  const tagCounts = new Map(), emotionCounts = new Map();
+  const increment = (map, value) => {
+    const key = value.trim();
+    if (key) map.set(key, (map.get(key) || 0) + 1);
+  };
+  for (const event of state.journal.events) {
+    for (const pid of new Set(event.personnes || [])) {
+      if (!personEvents.has(pid)) personEvents.set(pid, []);
+      personEvents.get(pid).push(event);
+    }
+    for (const tag of event.tags || []) increment(tagCounts, tag);
+    for (const emotion of event.emotions || []) increment(emotionCounts, emotion.nom);
+  }
+  indexedJournal = state.journal;
+  indexCache = { persons, events, personEvents, tagCounts, emotionCounts };
+  return indexCache;
 }
-function allTags() { return frequencies(state.journal.events.flatMap(e => e.tags || [])); }
-function allEmotions() { return frequencies(state.journal.events.flatMap(e => (e.emotions || []).map(x => x.nom))); }
+function frequencyList(counts) {
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], getCurrentLanguage())).map(x => x[0]);
+}
+function allTags() { return frequencyList(journalIndex().tagCounts); }
+function allEmotions() { return frequencyList(journalIndex().emotionCounts); }
 function sortedPersons() { return [...state.journal.persons].sort((a, b) => a.nom.localeCompare(b.nom, getCurrentLanguage())); }
 function updateDatalists() {
   const opt = (v) => `<option value="${esc(v)}"></option>`;
@@ -223,14 +254,14 @@ function isPeriod(ev) {
   return start !== null && end !== null && end - start > 3 * DAY_MS;
 }
 function personName(id) {
-  const p = state.journal.persons.find((x) => x.id === id);
+  const p = journalIndex().persons.get(id);
   return p ? p.nom : id;
 }
 function eventTitle(id) {
-  const e = state.journal.events.find((x) => x.id === id);
+  const e = journalIndex().events.get(id);
   return e ? e.titre : id;
 }
-function findEvent(id) { return state.journal.events.find(e => e.id === id); }
+function findEvent(id) { return journalIndex().events.get(id); }
 const byChrono = (a, b) => (evSpan(a).inf ?? Infinity) - (evSpan(b).inf ?? Infinity);
 
 // ---------- escaping ----------
@@ -283,6 +314,8 @@ function showInSearch(filters) {
 // ---------- routing ----------
 const RENDERERS = {};   // view -> render function (completed by frise.js, seances.js, reglages.js)
 function route() {
+  viewGeneration += 1;
+  clearTimeout(searchTimer);
   const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
   state.refreshView = null;
   if (parts[0] === 'personne' && parts[1]) {
@@ -654,24 +687,39 @@ function initEventForm(host, ev, prefilled) {
   // links
   const linksHost = host.querySelector('#liens-rows');
   let links = (ev?.liens || []).map(l => ({ ...l }));
-  const targets = state.journal.events.filter(e => !ev || e.id !== ev.id).sort((a, b) => a.titre.localeCompare(b.titre, getCurrentLanguage()));
+  let targets = null;
+  let optionsHtml = null;
+  const linkTargets = () => {
+    if (targets === null) targets = state.journal.events.filter(e => !ev || e.id !== ev.id).sort((a, b) => a.titre.localeCompare(b.titre, getCurrentLanguage()));
+    return targets;
+  };
+  const linkOptions = () => {
+    if (optionsHtml === null) optionsHtml = linkTargets().map(e => `<option value="${esc(e.id)}">${esc(e.titre)}</option>`).join('');
+    return optionsHtml;
+  };
   function renderLinks() {
+    const options = links.length ? linkOptions() : '';
     linksHost.innerHTML = links.map((l, i) => `
       <div class="ligne-emo">
         <select class="lien-cible" style="flex:1" aria-label="${esc(translate("événement lié"))}">
-          ${targets.map(e => `<option value="${e.id}" ${l.cible === e.id ? 'selected' : ''}>${esc(e.titre)}</option>`).join('')}
+          ${options}
         </select>
         <input type="text" class="lien-type" style="flex:1" placeholder="${esc(translate("nature du lien (cause, schéma…)"))}" value="${esc(l.type || '')}" aria-label="${esc(translate("nature du lien"))}">
         <button type="button" class="bouton-icone lien-del" data-i="${i}" aria-label="${esc(translate("Retirer ce lien"))}">✕</button>
       </div>`).join('');
     linksHost.querySelectorAll('.lien-del').forEach(b => b.addEventListener('click', () => { links.splice(Number(b.dataset.i), 1); renderLinks(); markDirty(); }));
-    linksHost.querySelectorAll('.lien-cible').forEach((s, i) => s.addEventListener('change', () => links[i].cible = s.value));
+    linksHost.querySelectorAll('.lien-cible').forEach((s, i) => {
+      s.value = links[i].cible;
+      if (s.selectedIndex < 0 && s.options.length) s.selectedIndex = 0;
+      s.addEventListener('change', () => links[i].cible = s.value);
+    });
     linksHost.querySelectorAll('.lien-type').forEach((s, i) => s.addEventListener('input', () => links[i].type = s.value));
   }
   renderLinks();
   host.querySelector('#btn-add-lien').addEventListener('click', () => {
-    if (!targets.length) { host.querySelector('#form-msg').textContent = translate("Aucun autre événement à lier pour l’instant."); return; }
-    links.push({ cible: targets[0].id, type: '' });
+    const available = linkTargets();
+    if (!available.length) { host.querySelector('#form-msg').textContent = translate("Aucun autre événement à lier pour l’instant."); return; }
+    links.push({ cible: available[0].id, type: '' });
     renderLinks();
     linksHost.querySelector('.ligne-emo:last-child select').focus();
   });
@@ -1086,6 +1134,8 @@ function renderLatest() {
 // VIEW 3 — SEARCH & FILTERS
 // =====================================================================
 function renderSearch() {
+  const generation = ++viewGeneration;
+  clearTimeout(searchTimer);
   const f = state.filters;
   const opts = (empty, list, current, val = x => x, lib = x => x) =>
     `<option value="">${esc(empty)}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
@@ -1112,6 +1162,8 @@ function renderSearch() {
 
   const FIELDS = [['rf-q', 'q'], ['rf-pers', 'person'], ['rf-tag', 'tag'], ['rf-emo', 'emotion'], ['rf-prec', 'precision'], ['rf-statut', 'status'], ['rf-amin', 'yearMin'], ['rf-amax', 'yearMax']];
   const update = () => {
+    if (generation !== viewGeneration) return;
+    clearTimeout(searchTimer);
     for (const [id, key] of FIELDS) {
       const el = document.getElementById(id);
       state.filters[key] = el.value;
@@ -1128,10 +1180,17 @@ function renderSearch() {
     document.getElementById('rf-resultats').innerHTML = results.map(ev => eventCard(ev, words)).join('')
       || `<p class="muted">${esc(translate("Aucun résultat."))}${filterDesc ? ' ' + esc(translate("Essayez de retirer un filtre.")) : ''}</p>`;
   };
-  for (const [id] of FIELDS) document.getElementById(id).addEventListener('input', update);
+  const scheduleUpdate = () => {
+    if (generation !== viewGeneration) return;
+    // Keep exports current immediately; only the expensive render is debounced.
+    state.filters.q = document.getElementById('rf-q').value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(update, SEARCH_DEBOUNCE_MS);
+  };
+  for (const [id] of FIELDS) document.getElementById(id).addEventListener('input', id === 'rf-q' ? scheduleUpdate : update);
   document.getElementById('rf-reset').addEventListener('click', () => { state.filters = { ...EMPTY_FILTERS }; renderSearch(); });
   document.getElementById('rf-export').addEventListener('click', () => { location.hash = '#/export'; });
-  state.refreshView = update;
+  state.refreshView = () => { clearTimeout(searchTimer); update(); };
   update();
   document.getElementById('rf-q').focus();
 }
@@ -1151,7 +1210,7 @@ function renderPersons() {
     </div>
   </form>
   <div class="grille-pers">${ps.map(p => {
-    const n = state.journal.events.filter(e => (e.personnes || []).includes(p.id)).length;
+    const n = (journalIndex().personEvents.get(p.id) || []).length;
     return `<a class="panneau carte-pers" href="#/personne/${encodeURIComponent(p.id)}" style="color:inherit;text-decoration:none">
       <div class="nom" data-initiale="${esc((p.nom.trim()[0] || '?').toUpperCase())}">${esc(p.nom)}</div>
       ${p.alias ? `<div class="muted">${esc(p.alias)}</div>` : ''}
@@ -1182,7 +1241,7 @@ function renderPersons() {
 function renderPersonSheet(pid) {
   const p = state.journal.persons.find(x => x.id === pid);
   if (!p) { app.innerHTML = `<p class="muted">${esc(translate("Personne introuvable."))} <a href="#/personnes">${esc(translate("Retour à la liste"))}</a></p>`; return; }
-  const evs = () => state.journal.events.filter(e => (e.personnes || []).includes(pid)).sort(byChrono);
+  const evs = () => [...(journalIndex().personEvents.get(pid) || [])].sort(byChrono);
   app.innerHTML = `
   <p style="margin:0 0 8px"><a href="#/personnes" class="muted">${esc(translate("← Toutes les personnes"))}</a></p>
   <div class="entete-vue"><h2 id="fp-titre">${esc(p.nom)}</h2></div>
@@ -1464,7 +1523,8 @@ function moodColor(n) { // 1 = soft red … 10 = green
   return `hsl(${h} 60% 52%)`;
 }
 
-// mini bar chart of the last N days
+// mini bar chart of the last N days; long histories are aggregated for display
+const MAX_MOOD_BARS = 62;
 function moodChart(days = 30, since = null) {
   const byDate = new Map(state.journal.humeurs.map(h => [h.date, h]));
   const end = parseISO(today());
@@ -1473,17 +1533,33 @@ function moodChart(days = 30, since = null) {
   const start = requestedStart ?? end - (days - 1) * DAY_MS;
   const n = Math.max(14, Math.round((end - Math.min(start, end)) / DAY_MS) + 1); // at least 2 weeks displayed
   const displayStart = end - (n - 1) * DAY_MS;
-  const W = 300, H = 70, bw = W / n;
-  let bars = '', count = 0, total = 0;
+  const barCount = Math.min(n, MAX_MOOD_BARS);
+  const buckets = Array.from({ length: barCount }, () => ({ count: 0, total: 0, first: '', last: '', mot: '' }));
+  let count = 0, total = 0;
   for (let i = 0; i < n; i++) {
     const current = displayStart + i * DAY_MS;
     const d = fmtISO(current);
     const h = byDate.get(d);
-    if (!h) { bars += `<rect x="${i * bw + bw * .15}" y="${H - 2}" width="${bw * .7}" height="2" rx="1" class="h-vide"/>`; continue; }
+    if (!h) continue;
     if (current >= start) { count++; total += h.note; }
-    const hh = (h.note / 10) * (H - 4);
-    bars += `<rect x="${i * bw + bw * .15}" y="${H - hh}" width="${bw * .7}" height="${hh}" rx="${Math.min(3, bw * .3)}" fill="${moodColor(h.note)}"><title>${fmtPretty(d)} : ${h.note}/10${h.mot ? ' — ' + esc(h.mot) : ''}</title></rect>`;
+    const bucket = buckets[Math.min(barCount - 1, Math.floor(i * barCount / n))];
+    bucket.count += 1;
+    bucket.total += h.note;
+    if (!bucket.first) bucket.first = d;
+    bucket.last = d;
+    if (barCount === n) bucket.mot = h.mot || '';
   }
+  const W = 300, H = 70, bw = W / barCount;
+  let bars = '';
+  buckets.forEach((bucket, i) => {
+    if (!bucket.count) { bars += `<rect x="${i * bw + bw * .15}" y="${H - 2}" width="${bw * .7}" height="2" rx="1" class="h-vide"/>`; return; }
+    const average = bucket.total / bucket.count;
+    const hh = (average / 10) * (H - 4);
+    const label = barCount === n
+      ? `${fmtPretty(bucket.first)} : ${bucket.total}/10${bucket.mot ? ' — ' + esc(bucket.mot) : ''}`
+      : `${fmtPretty(bucket.first)} – ${fmtPretty(bucket.last)} : ${average.toFixed(1)}/10`;
+    bars += `<rect x="${i * bw + bw * .15}" y="${H - hh}" width="${bw * .7}" height="${hh}" rx="${Math.min(3, bw * .3)}" fill="${moodColor(average)}"><title>${label}</title></rect>`;
+  });
   return { svg: `<svg class="graphe-humeur" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(translate("Humeur des derniers jours"))}">${bars}</svg>`, average: count ? (total / count) : null, count };
 }
 

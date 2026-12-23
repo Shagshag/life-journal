@@ -155,6 +155,7 @@ test('explicit year bounds replace an implicit cross-reference decade', () => {
     },
     document: { getElementById: (id) => elements[id] },
     location: { hash: '#/recherche' },
+    viewGeneration: 0, searchTimer: null, SEARCH_DEBOUNCE_MS: 120, setTimeout, clearTimeout,
     sortedPersons: () => [], allTags: () => [], allEmotions: () => [],
     PRECISION_VALUES: [], STATUSES: [], PRECISION_LABELS: {},
     translate: (message) => message, esc: (value) => String(value),
