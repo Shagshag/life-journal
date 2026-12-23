@@ -1,0 +1,78 @@
+# Agent instructions
+
+## Project scope
+
+`life-journal` is a local-first SPA for recording life events and preparing psychology sessions. The server uses only the Node.js standard library; the browser client uses vanilla JavaScript, HTML, CSS, and SVG. Preserve the zero-dependency design unless a dependency is explicitly approved.
+
+The default security and privacy boundary is non-negotiable:
+
+- the local server listens on `127.0.0.1` only;
+- network access and cloud AI are disabled by default;
+- personal data must never leave the machine unless the user explicitly enables the relevant feature;
+- this GitHub repository is public and must contain code, documentation, and synthetic fixtures only.
+
+## Protected local data
+
+Never commit, print, upload, or include in logs or screenshots:
+
+- `data/journal.json` or any real export/copy of it;
+- `data/attachments/`;
+- `data/sauvegardes/`;
+- `data/prive/`, API keys, pairing tokens, session tokens, or passphrases;
+- local archives and agent configuration excluded by `.gitignore`.
+
+Use synthetic data for every test and example. `JOURNAL_DATA_DIR` must point to a temporary directory for integration tests. Do not run a test server against the real data directory.
+
+## Commands
+
+```bash
+npm start
+node --check server.js
+for file in public/*.js; do node --check "$file"; done
+```
+
+When automated tests are present, run `npm test` before committing. Integration tests must use temporary directories and dynamically allocated ports, and must stop every child process they start.
+
+## Coding conventions
+
+- Write all new code comments, identifiers, documentation aimed at developers, and commit messages in English.
+- Rename existing French comments and identifiers when touching the relevant code; do not translate persisted JSON field names, API routes, DOM IDs, storage keys, or user data without a compatibility migration.
+- Follow Conventional Commits, for example `fix: serialize journal mutations`, `feat: add browser language detection`, or `test: cover concurrent updates`.
+- Keep functions small and avoid unnecessary abstractions or dependencies.
+- Preserve existing behavior unless a task explicitly requires a change.
+
+## Internationalization
+
+- Supported UI languages are French and English.
+- Select the initial UI language from `navigator.languages`/`navigator.language`, falling back to French.
+- Route all user-facing strings through the i18n catalog; do not hard-code new French or English UI strings in templates.
+- Keep user-generated event content unchanged by translation.
+- Set the document `lang` attribute and translate dynamic messages, labels, placeholders, titles, and confirmation dialogs.
+- Add or update both catalogs in the same change.
+
+## Persistence and compatibility
+
+- Back up the real journal before any schema migration or destructive persistence change.
+- Existing JSON field names and stored offline data are compatibility boundaries.
+- Serialize mutations and reload the latest state inside the mutation critical section.
+- Use unique temporary files followed by atomic rename; never share one fixed temporary filename across concurrent writes.
+- Multi-entity workflows must be atomic from the caller’s perspective.
+- Propagate storage and server errors; never display success before durable persistence or server acceptance.
+
+## Browser performance
+
+- Coalesce high-frequency SVG redraws with `requestAnimationFrame`.
+- Cache derived dates and ID lookups; avoid repeated full-collection scans in render loops.
+- Limit rendering to visible timeline items and paginate large result sets when measurements show a need.
+- Avoid repeated full-journal network transfers and offline re-encryption when a local patch is sufficient.
+
+## Verification
+
+Before declaring work complete:
+
+1. run syntax checks and all automated tests;
+2. exercise the actual user workflow affected by the change;
+3. include a concurrency or failure-path test for persistence fixes;
+4. verify French and English rendering for i18n changes;
+5. inspect `git status` and the staged diff to ensure no local data is included;
+6. report any unrun check or remaining limitation explicitly.
