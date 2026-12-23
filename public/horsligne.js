@@ -38,7 +38,7 @@ const MIN_PASSPHRASE_LEN = 8;
 const STORAGE_KEYS = { journal: 'me.hl.journal', file: 'me.hl.file', conflits: 'me.hl.conflits', contexte: 'me.hl.contexte' };
 const COLLECTION_RE = /^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/;
 const ID_PREFIXES = { events: 'ev', persons: 'pers', seances: 'sea', chapitres: 'chap', humeurs: 'hum' };
-const TYPE_LABELS = { events: 'Événement', persons: 'Personne', seances: 'Séance', chapitres: 'Chapitre', humeurs: 'Humeur' };
+const TYPE_LABELS = { events: translate('Événement'), persons: translate('Personne'), seances: translate('Séance'), chapitres: translate('Chapitre'), humeurs: translate('Humeur') };
 
 class OfflineError extends Error {}
 
@@ -148,8 +148,8 @@ async function olOpenSession() {
   if (r.ok) { if (offline.refusal) { offline.refusal = ''; olUpdateIndicator(); } return 'ok'; }
   const err = (await r.json().catch(() => ({}))).error || r.statusText;
   offline.refusal = r.status === 403
-    ? 'Le PC connaît une autre phrase pour ce téléphone : retirez-le dans Réglages sur le PC puis reliez-le à nouveau.'
-    : 'Le PC refuse la phrase : ' + err;
+    ? translate('Le PC connaît une autre phrase pour ce téléphone : retirez-le dans Réglages sur le PC puis reliez-le à nouveau.')
+    : translate('Le PC refuse la phrase : {{error}}', { error: err });
   return 'refus';
 }
 function olCloseSession() {
@@ -163,12 +163,12 @@ async function olFetch(method, path, body, headers = {}, alreadyRetried = false)
   try { r = await fetch(path, opt); } catch (e) { throw new OfflineError(e.message); }
   // PC on but application stopped: Tailscale answers 502
   if ([502, 503, 504].includes(r.status)) throw new OfflineError('serveur indisponible');
-  if (r.status === 401) { await olForget(); location.reload(); throw new Error('appareil non autorisé'); }
+  if (r.status === 401) { await olForget(); location.reload(); throw new Error(translate('appareil non autorisé')); }
   if (r.status === 423 && !alreadyRetried) {
     // no (or expired) session: open one with the token, then retry
     const s = await olOpenSession();
     if (s === 'ok') return olFetch(method, path, body, headers, true);
-    if (s === 'verrouille') throw new Error('journal verrouillé');
+    if (s === 'verrouille') throw new Error(translate('journal verrouillé'));
     throw new OfflineError(s);
   }
   return r;
@@ -177,7 +177,7 @@ async function olFetch(method, path, body, headers = {}, alreadyRetried = false)
 function olMarkOnline(online) {
   const before = offline.online;
   offline.online = online;
-  if (before && !online && !offline.refusal) toast('Le PC ne répond pas : vos modifications sont gardées sur ce téléphone.');
+  if (before && !online && !offline.refusal) toast(translate('Le PC ne répond pas : vos modifications sont gardées sur ce téléphone.'));
   olUpdateIndicator();
 }
 
@@ -187,7 +187,7 @@ function olStorable(method, path) {
 }
 
 async function apiOffline(method, path, body) {
-  if (!offline.mem) throw new Error('journal verrouillé');
+  if (!offline.mem) throw new Error(translate('journal verrouillé'));
   if (method === 'GET' && path === '/api/journal') return olLoadJournal();
 
   if (!olStorable(method, path)) {
@@ -195,7 +195,7 @@ async function apiOffline(method, path, body) {
     try {
       const r = await olFetch(method, path, body);
       olMarkOnline(true);
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
       const data = await r.json();
       if (path === '/api/contexte') olWrite(STORAGE_KEYS.contexte, data);
       if (method !== 'GET') flashSaved();
@@ -204,7 +204,7 @@ async function apiOffline(method, path, body) {
       if (!(e instanceof OfflineError)) throw e;
       olMarkOnline(false);
       if (path === '/api/contexte') return olRead(STORAGE_KEYS.contexte, { local: false });
-      throw new Error('Indisponible hors ligne : le PC ne répond pas.');
+      throw new Error(translate('Indisponible hors ligne : le PC ne répond pas.'));
     }
   }
 
@@ -264,7 +264,7 @@ function olApply(j, op) {
   const idx = list.findIndex(e => e.id === id);
   if (idx === -1) {
     if (op.method === 'DELETE') return { ok: true };
-    throw new Error('élément introuvable');
+    throw new Error(translate('élément introuvable'));
   }
   if (op.method === 'PUT') {
     // we keep the modification date known to the server (see op.base)
@@ -281,7 +281,7 @@ async function olLoadJournal() {
   if (!olQueue().length) {
     try {
       const r = await olFetch('GET', '/api/journal');
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
       const j = await r.json();
       olWrite(STORAGE_KEYS.journal, j);
       olMarkOnline(true);
@@ -293,7 +293,7 @@ async function olLoadJournal() {
     }
   }
   const j = olRead(STORAGE_KEYS.journal, null);
-  if (!j) throw new Error(offline.refusal || 'le PC ne répond pas et aucune copie du journal n’est encore sur ce téléphone');
+  if (!j) throw new Error(offline.refusal || translate('le PC ne répond pas et aucune copie du journal n’est encore sur ce téléphone'));
   return j;
 }
 
@@ -343,7 +343,7 @@ async function olSendQueue() {
     } else if (r.status >= 500) {
       break;   // we will retry later
     } else {
-      toast('Une modification n’a pas pu être enregistrée : ' + (data.error || r.status));
+      toast(translate('Une modification n’a pas pu être enregistrée : {{error}}', { error: data.error || r.status }));
       olDequeue(op);
       continue;
     }
@@ -390,7 +390,7 @@ async function olSync() {
     try { await reload(); } catch { return; }
     if (offline.online) {
       if (drawerEl.hidden) refresh();
-      if (wasOffline) toast(sent ? 'PC de nouveau joignable : modifications envoyées.' : 'PC de nouveau joignable.');
+      if (wasOffline) toast(sent ? translate('PC de nouveau joignable : modifications envoyées.') : translate('PC de nouveau joignable.'));
     }
   }
   olUpdateIndicator();
@@ -425,19 +425,26 @@ function olUpdateIndicator() {
   }
   if (!offline.mem) { olBar.hidden = true; return; }
   const n = olQueue().length, c = olConflicts().length;
-  const pluralize = (k, s, p) => k + ' ' + (k > 1 ? p : s);
   let text = '', button = '';
   if (offline.refusal) {
-    text = offline.refusal + (n ? ' ' + pluralize(n, 'modification gardée', 'modifications gardées') + ' sur ce téléphone.' : '');
+    text = offline.refusal + (n ? ' ' + (n > 1
+      ? translate('{{count}} modifications gardées sur ce téléphone.', { count: n })
+      : translate('{{count}} modification gardée sur ce téléphone.', { count: n })) : '');
   } else if (c) {
-    text = pluralize(c, 'modification à vérifier', 'modifications à vérifier') + ' : l’élément a aussi changé sur le PC.';
-    button = '<button type="button" data-hl="conflits">Voir</button>';
+    text = c > 1
+      ? translate('{{count}} modifications à vérifier : l’élément a aussi changé sur le PC.', { count: c })
+      : translate('{{count}} modification à vérifier : l’élément a aussi changé sur le PC.', { count: c });
+    button = `<button type="button" data-hl="conflits">${esc(translate('Voir'))}</button>`;
   } else if (!offline.online) {
-    text = n ? 'Hors ligne — ' + pluralize(n, 'modification gardée', 'modifications gardées') + ' sur ce téléphone, envoyée' + (n > 1 ? 's' : '') + ' dès que le PC répondra.'
-      : 'Hors ligne — dernière copie du journal. Vos modifications seront gardées sur ce téléphone.';
+    text = n ? (n > 1
+      ? translate('Hors ligne — {{count}} modifications gardées sur ce téléphone, envoyées dès que le PC répondra.', { count: n })
+      : translate('Hors ligne — {{count}} modification gardée sur ce téléphone, envoyée dès que le PC répondra.', { count: n }))
+      : translate('Hors ligne — dernière copie du journal. Vos modifications seront gardées sur ce téléphone.');
   } else if (n) {
-    text = pluralize(n, 'modification', 'modifications') + ' en attente d’envoi.';
-    button = '<button type="button" data-hl="reessayer">Réessayer</button>';
+    text = n > 1
+      ? translate('{{count}} modifications en attente d’envoi.', { count: n })
+      : translate('{{count}} modification en attente d’envoi.', { count: n });
+    button = `<button type="button" data-hl="reessayer">${esc(translate('Réessayer'))}</button>`;
   }
   olBar.hidden = !text;
   olBar.className = (c || offline.refusal) ? 'conflit' : (!offline.online ? 'hors-ligne' : '');
@@ -490,24 +497,24 @@ function olShowConflicts() {
   }
   const list = olConflicts();
   if (!list.length) { dlg.open && dlg.close(); return; }
-  dlg.innerHTML = `<div class="hl-tete"><h2>Modifications à vérifier</h2><button type="button" class="bouton-icone" data-fermer aria-label="Fermer">✕</button></div>
-    <p class="muted">Ces éléments ont été modifiés sur ce téléphone pendant que le PC était injoignable, et aussi sur le PC entre-temps. Choisissez la version à garder.</p>
+  dlg.innerHTML = `<div class="hl-tete"><h2>${esc(translate('Modifications à vérifier'))}</h2><button type="button" class="bouton-icone" data-fermer aria-label="${esc(translate('Fermer'))}">✕</button></div>
+    <p class="muted">${esc(translate('Ces éléments ont été modifiés sur ce téléphone pendant que le PC était injoignable, et aussi sur le PC entre-temps. Choisissez la version à garder.'))}</p>
     ${list.map(c => {
       const [coll] = c.cle.split('/');
       const phone = c.op.method === 'DELETE' ? null : c.op.body;
       const pc = c.actuel;
       let detail;
-      if (!phone) detail = '<p>Sur ce téléphone : <b>supprimé</b>. Sur le PC : modifié depuis.</p>';
-      else if (!pc) detail = '<p>Sur le PC : <b>supprimé</b>. Sur ce téléphone : modifié.</p>';
+      if (!phone) detail = `<p>${esc(translate('Sur ce téléphone :'))} <b>${esc(translate('supprimé'))}</b>. ${esc(translate('Sur le PC : modifié depuis.'))}</p>`;
+      else if (!pc) detail = `<p>${esc(translate('Sur le PC :'))} <b>${esc(translate('supprimé'))}</b>. ${esc(translate('Sur ce téléphone : modifié.'))}</p>`;
       else {
         const keys = [...new Set([...Object.keys(phone), ...Object.keys(pc)])].filter(k => !['id', 'modifieLe', 'creeLe'].includes(k) && canonical(phone[k]) !== canonical(pc[k]));
-        detail = keys.length ? `<table class="hl-diff"><thead><tr><th></th><th>Téléphone</th><th>PC</th></tr></thead><tbody>${keys.map(k => `<tr><th>${esc(k)}</th><td>${esc(olDisplayValue(phone[k]))}</td><td>${esc(olDisplayValue(pc[k]))}</td></tr>`).join('')}</tbody></table>`
-          : '<p class="muted">Les deux versions sont identiques.</p>';
+        detail = keys.length ? `<table class="hl-diff"><thead><tr><th></th><th>${esc(translate('Téléphone'))}</th><th>${esc(translate('PC'))}</th></tr></thead><tbody>${keys.map(k => `<tr><th>${esc(k)}</th><td>${esc(olDisplayValue(phone[k]))}</td><td>${esc(olDisplayValue(pc[k]))}</td></tr>`).join('')}</tbody></table>`
+          : `<p class="muted">${esc(translate('Les deux versions sont identiques.'))}</p>`;
       }
-      return `<section class="hl-conflit"><h3>${esc(TYPE_LABELS[coll] || coll)} : ${esc(olLabel(phone || pc))}</h3>${detail}
+      return `<section class="hl-conflit"><h3>${esc(translate('{{type}} : {{label}}', { type: TYPE_LABELS[coll] || coll, label: olLabel(phone || pc) }))}</h3>${detail}
         <div class="hl-choix">
-          <button type="button" data-cle="${esc(c.cle)}" data-choix="telephone">Garder celle du téléphone</button>
-          <button type="button" data-cle="${esc(c.cle)}" data-choix="pc">Garder celle du PC</button>
+          <button type="button" data-cle="${esc(c.cle)}" data-choix="telephone">${esc(translate('Garder celle du téléphone'))}</button>
+          <button type="button" data-cle="${esc(c.cle)}" data-choix="pc">${esc(translate('Garder celle du PC'))}</button>
         </div></section>`;
     }).join('')}`;
   if (!dlg.open) dlg.showModal();
@@ -548,23 +555,23 @@ function olUnlock() {
     document.body.appendChild(el);
     if (!window.isSecureContext || !crypto.subtle) {
       // browser encryption only exists in HTTPS: http://…:4327 address for example
-      el.innerHTML = `<div class="hl-carte"><div class="hl-cadenas" aria-hidden="true">🔒</div><h1>Adresse non sécurisée</h1>
-        <p class="muted">Le journal chiffré ne s’ouvre que par l’adresse HTTPS de Tailscale (https://…ts.net), pas par une adresse en http://.</p></div>`;
+      el.innerHTML = `<div class="hl-carte"><div class="hl-cadenas" aria-hidden="true">🔒</div><h1>${esc(translate('Adresse non sécurisée'))}</h1>
+        <p class="muted">${esc(translate('Le journal chiffré ne s’ouvre que par l’adresse HTTPS de Tailscale (https://…ts.net), pas par une adresse en http://.'))}</p></div>`;
       return;
     }
     const show = (msg = '') => {
       const firstTime = !localStorage.getItem(CRYPTO_KEYS.salt) || !localStorage.getItem(CRYPTO_KEYS.verifier);
       el.innerHTML = `<form class="hl-carte" autocomplete="off">
         <div class="hl-cadenas" aria-hidden="true">🔒</div>
-        <h1>${firstTime ? 'Choisissez une phrase secrète' : 'Journal verrouillé'}</h1>
-        <p class="muted">${firstTime
-          ? 'Elle chiffre la copie du journal gardée sur ce téléphone. Elle n’est enregistrée nulle part : notez-la ailleurs si besoin. Préférez plusieurs mots (ex. : « tilleul bleu sous la pluie ») à un code court.'
-          : 'Saisissez votre phrase secrète pour ouvrir le journal.'}</p>
-        <input type="password" name="p1" placeholder="Phrase secrète" required autofocus minlength="${firstTime ? MIN_PASSPHRASE_LEN : 1}" aria-label="Phrase secrète">
-        ${firstTime ? '<input type="password" name="p2" placeholder="La même, une deuxième fois" required aria-label="Confirmer la phrase secrète">' : ''}
+        <h1>${esc(firstTime ? translate('Choisissez une phrase secrète') : translate('Journal verrouillé'))}</h1>
+        <p class="muted">${esc(firstTime
+          ? translate('Elle chiffre la copie du journal gardée sur ce téléphone. Elle n’est enregistrée nulle part : notez-la ailleurs si besoin. Préférez plusieurs mots (ex. : « tilleul bleu sous la pluie ») à un code court.')
+          : translate('Saisissez votre phrase secrète pour ouvrir le journal.'))}</p>
+        <input type="password" name="p1" placeholder="${esc(translate('Phrase secrète'))}" required autofocus minlength="${firstTime ? MIN_PASSPHRASE_LEN : 1}" aria-label="${esc(translate('Phrase secrète'))}">
+        ${firstTime ? `<input type="password" name="p2" placeholder="${esc(translate('La même, une deuxième fois'))}" required aria-label="${esc(translate('Confirmer la phrase secrète'))}">` : ''}
         <p class="hl-erreur" role="alert">${esc(msg)}</p>
-        <button type="submit" class="action">${firstTime ? 'Chiffrer et ouvrir' : 'Ouvrir'}</button>
-        ${firstTime ? '' : '<button type="button" class="hl-oubli" data-oubli>Phrase oubliée ?</button>'}
+        <button type="submit" class="action">${esc(firstTime ? translate('Chiffrer et ouvrir') : translate('Ouvrir'))}</button>
+        ${firstTime ? '' : `<button type="button" class="hl-oubli" data-oubli>${esc(translate('Phrase oubliée ?'))}</button>`}
       </form>`;
       const f = el.querySelector('form');
       f.p1.focus();
@@ -572,15 +579,15 @@ function olUnlock() {
         e.preventDefault();
         const p1 = f.p1.value;
         if (firstTime) {
-          if (p1.length < MIN_PASSPHRASE_LEN) return show(`Au moins ${MIN_PASSPHRASE_LEN} caractères.`);
-          if (p1 !== f.p2.value) return show('Les deux saisies sont différentes.');
+          if (p1.length < MIN_PASSPHRASE_LEN) return show(translate('Au moins {{count}} caractères.', { count: MIN_PASSPHRASE_LEN }));
+          if (p1 !== f.p2.value) return show(translate('Les deux saisies sont différentes.'));
         }
         const b = f.querySelector('button[type=submit]');
-        b.disabled = true; b.textContent = 'Déverrouillage…';
+        b.disabled = true; b.textContent = translate('Déverrouillage…');
         try {
           if (firstTime) await olCreatePassphrase(p1);
-          else if (!(await olOpenWith(p1))) return show('Phrase incorrecte.');
-        } catch (err) { return show('Erreur : ' + err.message); }
+          else if (!(await olOpenWith(p1))) return show(translate('Phrase incorrecte.'));
+        } catch (err) { return show(translate('Erreur : {{error}}', { error: err.message })); }
         await closing;
         await olOpenSession();   // proof of the passphrase to the PC (refusal shown in the banner)
         el.remove();
@@ -589,7 +596,7 @@ function olUnlock() {
         resolve();
       });
       el.querySelector('[data-oubli]')?.addEventListener('click', () => {
-        if (!confirm('Effacer la copie du journal gardée sur ce téléphone et choisir une nouvelle phrase ?\n\nLes modifications pas encore envoyées au PC seront perdues. Le PC connaît l’ancienne phrase : il faudra aussi retirer ce téléphone dans Réglages sur le PC, puis le relier à nouveau avec un code.')) return;
+        if (!confirm(translate('Effacer la copie du journal gardée sur ce téléphone et choisir une nouvelle phrase ?\n\nLes modifications pas encore envoyées au PC seront perdues. Le PC connaît l’ancienne phrase : il faudra aussi retirer ce téléphone dans Réglages sur le PC, puis le relier à nouveau avec un code.'))) return;
         olWipeAll();
         show();
       });
@@ -629,7 +636,7 @@ if (offline.active) {
   // lock button in the header
   const lockButton = document.createElement('button');
   lockButton.type = 'button'; lockButton.id = 'hl-bouton-verrou'; lockButton.className = 'bouton-icone';
-  lockButton.title = 'Verrouiller le journal'; lockButton.setAttribute('aria-label', 'Verrouiller le journal');
+  lockButton.title = translate('Verrouiller le journal'); lockButton.setAttribute('aria-label', translate('Verrouiller le journal'));
   lockButton.textContent = '🔒';
   lockButton.addEventListener('click', olLock);
   document.getElementById('btn-nouveau')?.before(lockButton);

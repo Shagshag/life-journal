@@ -48,7 +48,9 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Route all user-facing strings through the i18n catalog; do not hard-code new French or English UI strings in templates.
 - Keep user-generated event content unchanged by translation.
 - Set the document `lang` attribute and translate dynamic messages, labels, placeholders, titles, and confirmation dialogs.
-- Add or update both catalogs in the same change.
+- Keep the shared catalog in `public/i18n.js`: French source strings are keys, English strings are values, and `{{placeholder}}` sets must match exactly.
+- Use `getCurrentLanguage()` for locale-sensitive date formatting and collation; do not hard-code `fr` or `fr-FR` in the UI.
+- Add or update both catalogs in the same change and run the FR/EN rendering tests.
 
 ## Persistence and compatibility
 

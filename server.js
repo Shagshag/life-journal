@@ -166,6 +166,13 @@ async function readJson(req) {
   return JSON.parse((await readBody(req)).toString('utf8') || '{}');
 }
 
+// Escape a server-controlled value before embedding it in HTML text or an
+// attribute value. Browsers unescape attribute values when parsing, so a
+// data-i18n key stays the exact catalog key. No value is ever interpolated
+// into inline JavaScript.
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -301,24 +308,29 @@ async function handlePassphrase(req, res, url, device) {
 }
 
 const PAIRING_PAGE = (msg) => `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>mes-evenements — appairage</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title data-i18n="mes-evenements — appairage">mes-evenements — appairage</title>
 <style>body{font:16px system-ui,sans-serif;background:#f5f6f8;color:#1d2330;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
 @media(prefers-color-scheme:dark){body{background:#111318;color:#e7e9ee}.c{background:#1a1d24!important;border-color:#2c313c!important}input{background:#232731!important;color:#e7e9ee!important;border-color:#3a404d!important}}
 .c{background:#fff;border:1px solid #e4e7ec;border-radius:16px;padding:28px;max-width:380px;width:100%;box-shadow:0 6px 24px rgba(0,0,0,.08)}
 h1{font-size:20px;margin:0 0 8px}p{color:#667085;font-size:14px;line-height:1.5}
 input{font-size:28px;letter-spacing:.3em;text-align:center;width:100%;padding:12px;border:1px solid #d0d5dd;border-radius:10px;box-sizing:border-box;margin:12px 0}
 button{width:100%;padding:12px;font-size:16px;font-weight:600;border:0;border-radius:10px;background:#5b5bd6;color:#fff}.e{color:#d14343}</style></head>
-<body><form class="c" method="post" action="/appairer"><h1>Relier ce téléphone</h1>
-<p>Sur le PC, ouvrez <b>Réglages → Téléphone</b> et cliquez sur « Générer un code ». Saisissez-le ici.</p>
-${msg ? `<p class="e">${msg}</p>` : ''}
+<body><form class="c" method="post" action="/appairer"><h1 data-i18n="Relier ce téléphone">Relier ce téléphone</h1>
+<p><span data-i18n="Sur le PC, ouvrez">Sur le PC, ouvrez</span> <b data-i18n="Réglages → Téléphone">Réglages → Téléphone</b> <span data-i18n="et cliquez sur « Générer un code ». Saisissez-le ici.">et cliquez sur « Générer un code ». Saisissez-le ici.</span></p>
+${msg ? `<p class="e" data-i18n="${escapeHtml(msg)}">${escapeHtml(msg)}</p>` : ''}
 <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus placeholder="••••••">
-<input type="hidden" name="nom" id="nom"><button>Valider</button></form>
+<input type="hidden" name="nom" id="nom"><button data-i18n="Valider">Valider</button></form>
+<script src="/i18n.js"></script>
+<script>if(typeof applyStaticTranslations==='function'){document.documentElement.lang=currentLanguage;applyStaticTranslations();}</script>
 <script>document.getElementById('nom').value=(navigator.userAgent.match(/\\(([^;)]+)/)||[])[1]||'téléphone'</script></body></html>`;
 
 const CLOSED_PAGE = `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mes-evenements</title></head><body style="font:16px system-ui;padding:40px;text-align:center;color:#667085">
-<h1 style="color:#1d2330;font-size:20px">Accès depuis le téléphone désactivé</h1>
-<p>Activez-le sur le PC : Réglages → Téléphone.</p></body></html>`;
+<h1 style="color:#1d2330;font-size:20px" data-i18n="Accès depuis le téléphone désactivé">Accès depuis le téléphone désactivé</h1>
+<p data-i18n="Activez-le sur le PC : Réglages → Téléphone.">Activez-le sur le PC : Réglages → Téléphone.</p>
+<script src="/i18n.js"></script>
+<script>if(typeof applyStaticTranslations==='function'){document.documentElement.lang=currentLanguage;applyStaticTranslations();}</script>
+</body></html>`;
 
 async function handlePairing(req, res) {
   const body = new URLSearchParams((await readBody(req, 4096)).toString('utf8'));
@@ -678,6 +690,10 @@ function handleRequest(req, res, local) {
     const h = (req.headers.host || '').replace(/:\d+$/, '');
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(h)) { res.writeHead(403); return res.end('hôte refusé'); }
   } else {
+    // The pairing and access-closed pages below load /i18n.js for their
+    // translations. It is a static catalog without any secret, so it stays
+    // reachable even before pairing or while phone access is disabled.
+    if (url.pathname === '/i18n.js') return serveStatic(req, res, url.pathname);
     if (!loadJournal().reglages.acces.reseau) { res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(CLOSED_PAGE); }
     if (url.pathname === '/appairer' && req.method === 'POST') {
       return handlePairing(req, res).catch(() => { res.writeHead(500); res.end(); });

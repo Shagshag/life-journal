@@ -18,7 +18,7 @@ function daysBetween(a, b) { return Math.round((parseISO(b) - parseISO(a)) / 864
 function describeDate(iso) {
   if (!iso) return '';
   const n = daysBetween(today(), iso);
-  const rel = n === 0 ? 'aujourd’hui' : n === 1 ? 'demain' : n === -1 ? 'hier' : n > 0 ? `dans ${n} jours` : `il y a ${-n} jours`;
+  const rel = n === 0 ? translate('aujourd’hui') : n === 1 ? translate('demain') : n === -1 ? translate('hier') : n > 0 ? translate('dans {{n}} jours', { n }) : translate('il y a {{n}} jours', { n: -n });
   return `${fmtPretty(iso)} (${rel})`;
 }
 async function saveEvent(ev) { await api('PUT', '/api/events/' + ev.id, ev); }
@@ -32,59 +32,59 @@ function renderSessions() {
   const mood = last ? moodChart(0, last.date) : moodChart(30);
 
   app.innerHTML = `
-  <div class="entete-vue"><h2>Séances</h2>
-    <button class="action" id="btn-cr">📝 Compte rendu d’une séance</button></div>
+  <div class="entete-vue"><h2>${esc(translate('Séances'))}</h2>
+    <button class="action" id="btn-cr">📝 ${esc(translate('Compte rendu d’une séance'))}</button></div>
 
   <div class="grille-seance">
     <div>
       <div class="panneau">
         <div class="entete-vue">
-          <h3 class="titre-carte" style="margin-right:auto">Prochaine séance</h3>
-          <input type="date" id="prochaine" value="${esc(r.prochaineSeance || '')}" aria-label="Date de la prochaine séance" style="width:auto">
+          <h3 class="titre-carte" style="margin-right:auto">${esc(translate('Prochaine séance'))}</h3>
+          <input type="date" id="prochaine" value="${esc(r.prochaineSeance || '')}" aria-label="${esc(translate('Date de la prochaine séance'))}" style="width:auto">
         </div>
-        <p class="muted" style="margin:4px 0 0">${r.prochaineSeance ? describeDate(r.prochaineSeance) : 'Indiquez la date pour la voir ici et sur l’impression.'}</p>
+        <p class="muted" style="margin:4px 0 0">${r.prochaineSeance ? describeDate(r.prochaineSeance) : esc(translate('Indiquez la date pour la voir ici et sur l’impression.'))}</p>
 
-        <h3>Ordre du jour <span class="muted">(${agendaItems.length})</span></h3>
+        <h3>${esc(translate('Ordre du jour'))} <span class="muted">(${agendaItems.length})</span></h3>
         <div id="odj">${agendaItems.length ? agendaItems.map((e, i) => `
           <div class="ligne-odj" data-ev="${e.id}">
             <span class="num">${i + 1}</span>
             <div class="odj-corps"><a class="lien-ev" data-ev="${e.id}" tabindex="0">${esc(e.titre)}</a>
-              <div class="muted">${esc(evSpan(e).known ? (e.debut.label || fmtPretty(e.debut.borneInf)) : 'date inconnue')}${(e.emotions || []).length ? ' · ' + e.emotions.map(x => esc(x.nom)).join(', ') : ''}${e.type === 'pensee' ? ' · pensée' : ''}</div></div>
-            <button class="bouton-icone" data-monter="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Monter" title="Monter">↑</button>
-            <button class="bouton-icone" data-descendre="${i}" ${i === agendaItems.length - 1 ? 'disabled' : ''} aria-label="Descendre" title="Descendre">↓</button>
-            <button class="bouton-icone" data-retirer="${e.id}" aria-label="Retirer de l’ordre du jour" title="Retirer">✕</button>
-          </div>`).join('') : '<p class="muted">Rien pour l’instant. Cochez « À aborder lors de la prochaine séance » dans un événement, ou ajoutez-en un ci-dessous.</p>'}
+              <div class="muted">${esc(evSpan(e).known ? (e.debut.label || fmtPretty(e.debut.borneInf)) : translate('date inconnue'))}${(e.emotions || []).length ? ' · ' + e.emotions.map(x => esc(x.nom)).join(', ') : ''}${e.type === 'pensee' ? ' · ' + esc(translate('pensée')) : ''}</div></div>
+            <button class="bouton-icone" data-monter="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(translate('Monter'))}" title="${esc(translate('Monter'))}">↑</button>
+            <button class="bouton-icone" data-descendre="${i}" ${i === agendaItems.length - 1 ? 'disabled' : ''} aria-label="${esc(translate('Descendre'))}" title="${esc(translate('Descendre'))}">↓</button>
+            <button class="bouton-icone" data-retirer="${e.id}" aria-label="${esc(translate('Retirer de l’ordre du jour'))}" title="${esc(translate('Retirer'))}">✕</button>
+          </div>`).join('') : `<p class="muted">${esc(translate('Rien pour l’instant. Cochez « À aborder lors de la prochaine séance » dans un événement, ou ajoutez-en un ci-dessous.'))}</p>`}
         </div>
         <div class="ajout-odj">
-          <input type="text" id="odj-ajout" list="dl-evenements" placeholder="Ajouter un événement du journal à l’ordre du jour…" autocomplete="off">
+          <input type="text" id="odj-ajout" list="dl-evenements" placeholder="${esc(translate('Ajouter un événement du journal à l’ordre du jour…'))}" autocomplete="off">
           <datalist id="dl-evenements">${state.journal.events.filter(e => !e.aAborder).map(e => `<option value="${esc(e.titre)}"></option>`).join('')}</datalist>
         </div>
         <div class="boutons">
-          <button class="action secondaire" id="btn-imprimer">🖨 Imprimer / PDF</button>
-          <button class="action secondaire" id="btn-copier">Copier le texte</button>
+          <button class="action secondaire" id="btn-imprimer">🖨 ${esc(translate('Imprimer / PDF'))}</button>
+          <button class="action secondaire" id="btn-copier">${esc(translate('Copier le texte'))}</button>
         </div>
       </div>
     </div>
 
     <div>
       <div class="panneau">
-        <h3 class="titre-carte">Depuis la dernière séance</h3>
-        <p class="muted" style="margin-top:4px">${last ? 'Dernière séance : ' + describeDate(last.date) : 'Aucune séance enregistrée : voici les 30 derniers jours.'}</p>
-        ${last?.pistes ? `<div class="pistes"><b>Pistes à travailler</b><p>${esc(last.pistes).replace(/\n/g, '<br>')}</p></div>` : ''}
-        <div class="entete-vue" style="margin-top:12px"><b style="font-size:13px">Humeur</b>
-          <span class="muted">${mood.average ? `moyenne ${mood.average.toFixed(1)}/10 sur ${mood.count} jour(s)` : 'pas encore notée'}</span></div>
+        <h3 class="titre-carte">${esc(translate('Depuis la dernière séance'))}</h3>
+        <p class="muted" style="margin-top:4px">${last ? esc(translate('Dernière séance : ')) + describeDate(last.date) : esc(translate('Aucune séance enregistrée : voici les 30 derniers jours.'))}</p>
+        ${last?.pistes ? `<div class="pistes"><b>${esc(translate('Pistes à travailler'))}</b><p>${esc(last.pistes).replace(/\n/g, '<br>')}</p></div>` : ''}
+        <div class="entete-vue" style="margin-top:12px"><b style="font-size:13px">${esc(translate('Humeur'))}</b>
+          <span class="muted">${mood.average ? esc(translate('moyenne {{avg}}/10 sur {{count}} jour(s)', { avg: mood.average.toFixed(1), count: mood.count })) : esc(translate('pas encore notée'))}</span></div>
         ${mood.svg}
-        ${last ? `<h3>Nouveaux dans le journal <span class="muted">(${freshEvents.length})</span></h3>
+        ${last ? `<h3>${esc(translate('Nouveaux dans le journal'))} <span class="muted">(${freshEvents.length})</span></h3>
           ${freshEvents.length ? freshEvents.map(e => `<div class="ligne-nouveau"><a class="lien-ev" data-ev="${e.id}" tabindex="0">${esc(e.titre)}</a>
-            <button class="action secondaire petit" data-ajouter="${e.id}">+ ordre du jour</button></div>`).join('') : '<p class="muted">Rien de nouveau.</p>'}` : ''}
+            <button class="action secondaire petit" data-ajouter="${e.id}">${esc(translate('+ ordre du jour'))}</button></div>`).join('') : `<p class="muted">${esc(translate('Rien de nouveau.'))}</p>`}` : ''}
       </div>
     </div>
   </div>
 
   <div id="zone-cr"></div>
 
-  <div class="entete-vue"><h3>Historique <span class="muted">(${state.journal.seances.length})</span></h3></div>
-  <div id="historique">${sortedSessions().map(sessionCard).join('') || '<p class="muted">Aucune séance enregistrée. Après votre prochaine séance, cliquez sur « Compte rendu ».</p>'}</div>`;
+  <div class="entete-vue"><h3>${esc(translate('Historique'))} <span class="muted">(${state.journal.seances.length})</span></h3></div>
+  <div id="historique">${sortedSessions().map(sessionCard).join('') || `<p class="muted">${esc(translate('Aucune séance enregistrée. Après votre prochaine séance, cliquez sur « Compte rendu ».'))}</p>`}</div>`;
 
   const $ = (id) => document.getElementById(id);
   state.refreshView = renderSessions;
@@ -107,7 +107,7 @@ function renderSessions() {
     const e = findEvent(b.dataset.retirer);
     await saveEvent({ ...e, aAborder: false });
     await reload(); renderSessions();
-    toast('Retiré de l’ordre du jour', { label: 'Annuler', fn: async () => { await saveEvent(e); await reload(); renderSessions(); } });
+    toast(translate('Retiré de l’ordre du jour'), { label: translate('Annuler'), fn: async () => { await saveEvent(e); await reload(); renderSessions(); } });
   }));
   const add = async (e) => {
     await saveEvent({ ...e, aAborder: true, aAborderDepuis: new Date().toISOString(), aAborderOrdre: null }); // no rank: goes to the end of the list
@@ -124,7 +124,7 @@ function renderSessions() {
     const v = e.target.value.trim().toLowerCase();
     const ev = state.journal.events.find(x => !x.aAborder && x.titre.toLowerCase() === v)
       || state.journal.events.find(x => !x.aAborder && x.titre.toLowerCase().includes(v));
-    if (ev) add(ev); else toast('Aucun événement ne correspond');
+    if (ev) add(ev); else toast(translate('Aucun événement ne correspond'));
   });
 
   app.querySelectorAll('a.lien-ev').forEach(a => {
@@ -134,17 +134,17 @@ function renderSessions() {
   });
   $('btn-imprimer').addEventListener('click', () => printSheet(preparationHtml()));
   $('btn-copier').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(preparationText()); toast('Préparation copiée dans le presse-papiers'); }
-    catch { toast('Copie impossible dans ce navigateur'); }
+    try { await navigator.clipboard.writeText(preparationText()); toast(translate('Préparation copiée dans le presse-papiers')); }
+    catch { toast(translate('Copie impossible dans ce navigateur')); }
   });
   $('btn-cr').addEventListener('click', () => reportForm(null));
   app.querySelectorAll('[data-modifier-seance]').forEach(b => b.addEventListener('click', () => reportForm(b.dataset.modifierSeance)));
   app.querySelectorAll('[data-suppr-seance]').forEach(b => b.addEventListener('click', async () => {
     const s = state.journal.seances.find(x => x.id === b.dataset.supprSeance);
-    if (!confirm(`Supprimer le compte rendu du ${fmtPretty(s.date)} ?`)) return;
+    if (!confirm(translate('Supprimer le compte rendu du {{date}} ?', { date: fmtPretty(s.date) }))) return;
     await api('DELETE', '/api/seances/' + s.id);
     await reload(); renderSessions();
-    toast('Séance supprimée', { label: 'Annuler', fn: async () => { await api('POST', '/api/seances', s); await reload(); renderSessions(); } });
+    toast(translate('Séance supprimée'), { label: translate('Annuler'), fn: async () => { await api('POST', '/api/seances', s); await reload(); renderSessions(); } });
   }));
 }
 
@@ -152,12 +152,12 @@ function sessionCard(s) {
   const evs = (s.evenements || []).map(findEvent).filter(Boolean);
   const block = (title, text) => text ? `<div class="bloc-cr"><b>${title}</b><p>${esc(text).replace(/\n/g, '<br>')}</p></div>` : '';
   return `<div class="panneau carte-seance">
-    <div class="entete-vue"><h3 style="margin:0">Séance du ${fmtPretty(s.date)}</h3>
-      ${s.humeurApres ? `<span class="muted">humeur après : ${s.humeurApres}/10</span>` : ''}
-      <button class="action secondaire petit" data-modifier-seance="${s.id}">Modifier</button>
-      <button class="bouton-icone" data-suppr-seance="${s.id}" aria-label="Supprimer" title="Supprimer">🗑</button></div>
+    <div class="entete-vue"><h3 style="margin:0">${esc(translate('Séance du'))} ${fmtPretty(s.date)}</h3>
+      ${s.humeurApres ? `<span class="muted">${esc(translate('humeur après :'))} ${s.humeurApres}/10</span>` : ''}
+      <button class="action secondaire petit" data-modifier-seance="${s.id}">${esc(translate('Modifier'))}</button>
+      <button class="bouton-icone" data-suppr-seance="${s.id}" aria-label="${esc(translate('Supprimer'))}" title="${esc(translate('Supprimer'))}">🗑</button></div>
     ${evs.length ? `<div class="chips" style="margin-top:8px">${evs.map(e => `<a class="chip tag-famille lien-ev" data-ev="${e.id}" tabindex="0">${esc(e.titre)}</a>`).join('')}</div>` : ''}
-    <div class="grille-cr">${block('Ce qui a été dit', s.notes)}${block('Ce que j’ai compris', s.compris)}${block('Pistes à travailler', s.pistes)}</div>
+    <div class="grille-cr">${block(esc(translate('Ce qui a été dit')), s.notes)}${block(esc(translate('Ce que j’ai compris')), s.compris)}${block(esc(translate('Pistes à travailler')), s.pistes)}</div>
   </div>`;
 }
 
@@ -169,23 +169,23 @@ function reportForm(id) {
   const zone = document.getElementById('zone-cr');
   zone.innerHTML = `
   <form class="panneau form-cr" id="form-cr" autocomplete="off">
-    <div class="entete-vue"><h3 class="titre-carte" style="margin-right:auto">${s ? 'Modifier le compte rendu' : 'Compte rendu de séance'}</h3>
-      <label style="margin:0">Date</label><input type="date" id="cr-date" value="${esc(defaultDate)}" required style="width:auto"></div>
-    ${agendaItems.length ? `<label>${s ? 'Événements abordés' : 'Événements abordés (décochez ceux qui restent pour la prochaine fois)'}</label>
+    <div class="entete-vue"><h3 class="titre-carte" style="margin-right:auto">${s ? esc(translate('Modifier le compte rendu')) : esc(translate('Compte rendu de séance'))}</h3>
+      <label style="margin:0">${esc(translate('Date'))}</label><input type="date" id="cr-date" value="${esc(defaultDate)}" required style="width:auto"></div>
+    ${agendaItems.length ? `<label>${s ? esc(translate('Événements abordés')) : esc(translate('Événements abordés (décochez ceux qui restent pour la prochaine fois)'))}</label>
       <div class="chips">${agendaItems.map(e => `<label class="choix-pers"><input type="checkbox" name="cr-ev" value="${e.id}" checked><span>${esc(e.titre)}</span></label>`).join('')}</div>` : ''}
     <div class="grille-cr">
-      <div><label for="cr-notes">Ce qui a été dit</label><textarea id="cr-notes" placeholder="Les sujets, les réactions, les mots importants…">${esc(s?.notes || '')}</textarea></div>
-      <div><label for="cr-compris">Ce que j’ai compris</label><textarea id="cr-compris" placeholder="Prises de conscience, liens faits pendant la séance…">${esc(s?.compris || '')}</textarea></div>
-      <div><label for="cr-pistes">Pistes à travailler d’ici la prochaine fois</label><textarea id="cr-pistes" placeholder="Exercices, choses à observer, questions à creuser…">${esc(s?.pistes || '')}</textarea></div>
+      <div><label for="cr-notes">${esc(translate('Ce qui a été dit'))}</label><textarea id="cr-notes" placeholder="${esc(translate('Les sujets, les réactions, les mots importants…'))}">${esc(s?.notes || '')}</textarea></div>
+      <div><label for="cr-compris">${esc(translate('Ce que j’ai compris'))}</label><textarea id="cr-compris" placeholder="${esc(translate('Prises de conscience, liens faits pendant la séance…'))}">${esc(s?.compris || '')}</textarea></div>
+      <div><label for="cr-pistes">${esc(translate('Pistes à travailler d’ici la prochaine fois'))}</label><textarea id="cr-pistes" placeholder="${esc(translate('Exercices, choses à observer, questions à creuser…'))}">${esc(s?.pistes || '')}</textarea></div>
     </div>
     <div class="ligne">
-      <div><label>Humeur en sortant : <b id="cr-hum-val">${s?.humeurApres || '—'}</b>/10</label>
+      <div><label>${esc(translate('Humeur en sortant :'))} <b id="cr-hum-val">${s?.humeurApres || '—'}</b>/10</label>
         <input type="range" id="cr-hum" min="1" max="10" value="${s?.humeurApres || 5}" style="width:100%"></div>
-      ${s ? '' : `<div><label for="cr-prochaine">Prochaine séance le</label><input type="date" id="cr-prochaine"></div>`}
+      ${s ? '' : `<div><label for="cr-prochaine">${esc(translate('Prochaine séance le'))}</label><input type="date" id="cr-prochaine"></div>`}
     </div>
     <div class="boutons">
-      <button class="action" type="submit">Enregistrer le compte rendu</button>
-      <button class="action secondaire" type="button" id="cr-annuler">Annuler</button>
+      <button class="action" type="submit">${esc(translate('Enregistrer le compte rendu'))}</button>
+      <button class="action secondaire" type="button" id="cr-annuler">${esc(translate('Annuler'))}</button>
     </div>
   </form>`;
   let moodTouched = !!s?.humeurApres;
@@ -215,7 +215,7 @@ function reportForm(id) {
     }
     await reload();
     renderSessions();
-    toast(s ? 'Compte rendu modifié' : 'Compte rendu enregistré');
+    toast(s ? translate('Compte rendu modifié') : translate('Compte rendu enregistré'));
   });
 }
 
@@ -223,11 +223,11 @@ function reportForm(id) {
 function preparationText() {
   const r = state.journal.reglages;
   const last = lastSession();
-  const lines = [`PRÉPARATION DE SÉANCE${r.prochaineSeance ? ' — ' + fmtPretty(r.prochaineSeance) : ''}`, ''];
-  if (last?.pistes) lines.push('Pistes de la dernière séance (' + fmtPretty(last.date) + ') :', last.pistes, '');
+  const lines = [translate('PRÉPARATION DE SÉANCE{{date}}', { date: r.prochaineSeance ? ' — ' + fmtPretty(r.prochaineSeance) : '' }), ''];
+  if (last?.pistes) lines.push(translate('Pistes de la dernière séance ({{date}}) :', { date: fmtPretty(last.date) }), last.pistes, '');
   const mood = last ? moodChart(0, last.date) : moodChart(30);
-  if (mood.average) lines.push(`Humeur depuis la dernière séance : ${mood.average.toFixed(1)}/10 en moyenne (${mood.count} jour(s) notés)`, '');
-  lines.push('ORDRE DU JOUR');
+  if (mood.average) lines.push(translate('Humeur depuis la dernière séance : {{avg}}/10 en moyenne ({{count}} jour(s) notés)', { avg: mood.average.toFixed(1), count: mood.count }), '');
+  lines.push(translate('ORDRE DU JOUR'));
   lines.push(sessionText(agenda()).split('\n').slice(3).join('\n'));
   return lines.join('\n');
 }
@@ -239,25 +239,25 @@ function preparationHtml() {
   const agendaItems = agenda();
   const p = (t) => esc(t).replace(/\n/g, '<br>');
   return `
-    <h1>Préparation de séance${r.prochaineSeance ? ' — ' + fmtPretty(r.prochaineSeance) : ''}</h1>
-    <p class="sous-titre">Journal de vie · imprimé le ${fmtPretty(today())}</p>
-    ${last?.pistes ? `<h2>Pistes de la dernière séance (${fmtPretty(last.date)})</h2><p>${p(last.pistes)}</p>` : ''}
-    ${mood.average ? `<h2>Humeur ${last ? 'depuis la dernière séance' : 'des 30 derniers jours'}</h2>
-      <p>${mood.average.toFixed(1)}/10 en moyenne, ${mood.count} jour(s) notés.</p><div class="graphe-imp">${mood.svg}</div>` : ''}
-    <h2>Ordre du jour</h2>
+    <h1>${esc(translate('Préparation de séance{{date}}', { date: r.prochaineSeance ? ' — ' + fmtPretty(r.prochaineSeance) : '' }))}</h1>
+    <p class="sous-titre">${esc(translate('Journal de vie · imprimé le {{date}}', { date: fmtPretty(today()) }))}</p>
+    ${last?.pistes ? `<h2>${esc(translate('Pistes de la dernière séance ({{date}})', { date: fmtPretty(last.date) }))}</h2><p>${p(last.pistes)}</p>` : ''}
+    ${mood.average ? `<h2>${esc(translate('Humeur'))} ${last ? esc(translate('depuis la dernière séance')) : esc(translate('des 30 derniers jours'))}</h2>
+      <p>${esc(translate('{{avg}}/10 en moyenne, {{count}} jour(s) notés.', { avg: mood.average.toFixed(1), count: mood.count }))}</p><div class="graphe-imp">${mood.svg}</div>` : ''}
+    <h2>${esc(translate('Ordre du jour'))}</h2>
     ${agendaItems.length ? agendaItems.map((e, i) => {
       const s = evSpan(e);
-      const d = !s.known ? 'date inconnue' : isPeriod(e) ? `${e.debut.label || fmtPretty(e.debut.borneInf)} → ${endText(e)}` : (e.debut.label || fmtPretty(e.debut.valeur || e.debut.borneInf));
+      const d = !s.known ? translate('date inconnue') : isPeriod(e) ? `${e.debut.label || fmtPretty(e.debut.borneInf)} → ${endText(e)}` : (e.debut.label || fmtPretty(e.debut.valeur || e.debut.borneInf));
       return `<div class="imp-ev"><h3>${i + 1}. ${esc(e.titre)}</h3>
         <p class="meta">${esc(d)}${e.lieu ? ' · ' + esc(e.lieu) : ''}${(e.personnes || []).length ? ' · ' + e.personnes.map(x => esc(personName(x))).join(', ') : ''}</p>
-        ${(e.emotions || []).length ? `<p class="meta">Émotions : ${e.emotions.map(x => `${esc(x.nom)} ${x.intensite}/10`).join(', ')}</p>` : ''}
+        ${(e.emotions || []).length ? `<p class="meta">${esc(translate('Émotions :'))} ${e.emotions.map(x => `${esc(x.nom)} ${x.intensite}/10`).join(', ')}</p>` : ''}
         ${e.description ? `<p>${p(e.description)}</p>` : ''}
-        ${e.tcc?.pensee ? `<p><b>Pensée automatique</b> (${e.tcc.croyance} %) : ${p(e.tcc.pensee)}</p>` : ''}
-        ${(e.tcc?.pieges || []).length ? `<p><b>Pièges</b> : ${e.tcc.pieges.map(k => esc(TRAP_LABELS[k] || k)).join(', ')}</p>` : ''}
-        ${e.tcc?.alternative ? `<p><b>Pensée alternative</b> : ${p(e.tcc.alternative)}</p>` : ''}
-        ${e.hypothese ? `<p><b>Hypothèse</b> : ${p(e.hypothese)}</p>` : ''}
-        <div class="notes-vides">Notes :</div></div>`;
-    }).join('') : '<p>(vide)</p>'}`;
+        ${e.tcc?.pensee ? `<p><b>${esc(translate('Pensée automatique'))}</b> (${e.tcc.croyance} %) : ${p(e.tcc.pensee)}</p>` : ''}
+        ${(e.tcc?.pieges || []).length ? `<p><b>${esc(translate('Pièges'))}</b> : ${e.tcc.pieges.map(k => esc(TRAP_LABELS[k] || k)).join(', ')}</p>` : ''}
+        ${e.tcc?.alternative ? `<p><b>${esc(translate('Pensée alternative'))}</b> : ${p(e.tcc.alternative)}</p>` : ''}
+        ${e.hypothese ? `<p><b>${esc(translate('Hypothèse'))}</b> : ${p(e.hypothese)}</p>` : ''}
+        <div class="notes-vides">${esc(translate('Notes :'))}</div></div>`;
+    }).join('') : `<p>${esc(translate('(vide)'))}</p>`}`;
 }
 
 function printSheet(html) {

@@ -55,20 +55,31 @@ Chaque modification réécrit `journal.json` via un fichier temporaire puis un r
 
 Par défaut, le serveur n’écoute que sur `127.0.0.1` et aucune donnée n’est envoyée à un service distant. Les options réseau et IA cloud nécessitent une activation explicite.
 
+## Internationalisation
+
+L’interface est disponible en **français** et en **anglais**. Elle suit `navigator.languages` puis `navigator.language`, avec repli sur le français ; les formats de date et les tris sensibles à la langue utilisent la même langue. Un changement de langue du navigateur recharge l’interface.
+
+Le catalogue commun est dans `public/i18n.js` : les clés sont les textes sources français et les valeurs anglaises utilisent des paramètres `{{nom}}` pour les contenus dynamiques. Les pages d’appairage et d’accès désactivé chargent ce même catalogue. Les données saisies par l’utilisateur, les noms de personnes, les événements et les valeurs persistées ne sont jamais traduits.
+
 ## Structure du projet
 
 ```text
-server.js             # serveur HTTP et persistance, bibliothèque standard Node
+server.js                 # serveur HTTP et persistance, bibliothèque standard Node
 public/
-├── index.html        # coquille de la SPA
-├── app.js            # état, API, éditeur et vues principales
-├── frise.js          # frise chronologique SVG
-├── seances.js        # préparation et comptes rendus
-├── reglages.js       # réglages, IA, téléphone et sauvegardes
-├── horsligne.js      # copie chiffrée et synchronisation téléphone
-├── sw.js             # service worker
-├── style.css         # styles
-└── manifest.webmanifest
+│   ├── index.html        # coquille de la SPA
+│   ├── i18n.js           # détection de langue et catalogue français/anglais
+│   ├── app.js            # état, API, éditeur et vues principales
+│   ├── frise.js          # frise chronologique SVG
+│   ├── seances.js        # préparation et comptes rendus
+│   ├── reglages.js       # réglages, IA, téléphone et sauvegardes
+│   ├── horsligne.js      # copie chiffrée et synchronisation téléphone
+│   ├── sw.js             # service worker
+│   ├── style.css         # styles
+│   └── manifest.webmanifest
+test/
+    ├── i18n.test.js          # catalogue, détection et attributs statiques
+    ├── server-i18n.test.js   # serveur réel avec dossier temporaire
+    └── views-i18n.test.js    # rendu FR/EN des vues avec données synthétiques
 ```
 
 Le dossier `data/` est créé localement et n’appartient pas au dépôt.
@@ -83,11 +94,14 @@ Conventions du projet :
 - aucune donnée réelle dans les fixtures ou les tests ;
 - compatibilité des données existantes et migrations versionnées pour tout changement de schéma.
 
-Vérification syntaxique actuelle :
+Vérifications avant commit :
 
 ```bash
+npm test
 node --check server.js
 for file in public/*.js; do node --check "$file"; done
 ```
+
+Les tests utilisent uniquement des données synthétiques et ne démarrent pas de serveur sur le dossier `data/` réel.
 
 Les consignes détaillées pour les agents sont dans [AGENTS.md](AGENTS.md).

@@ -23,10 +23,10 @@ const app = document.getElementById('app');
 const saveState = document.getElementById('save-state');
 
 const PRECISION_VALUES = ['exacte', 'approximative', 'fourchette', 'inconnue'];
-const PRECISION_LABELS = { exacte: 'date exacte', approximative: 'approximative', fourchette: 'fourchette', inconnue: 'date inconnue' };
+const PRECISION_LABELS = { exacte: translate("date exacte"), approximative: translate("approximative"), fourchette: translate("fourchette"), inconnue: translate("date inconnue") };
 // fin.precision = 'en-cours': the event is still ongoing (relationship, job…), its end is « today »
 const ONGOING = 'en-cours';
-const STATUSES = [['en-cours', 'en cours'], ['termine', 'terminé / ponctuel']];
+const STATUSES = [['en-cours', translate("en cours")], ['termine', translate("terminé / ponctuel")]];
 const STATUS_LABELS = Object.fromEntries(STATUSES);
 
 // ---------- API ----------
@@ -39,25 +39,25 @@ async function api(method, path, body) {
     opt.body = JSON.stringify(body);
   }
   const r = await fetch(path, opt);
-  if (r.status === 401) { location.reload(); throw new Error('appareil non autorisé'); }
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  if (r.status === 401) { location.reload(); throw new Error(translate("appareil non autorisé")); }
+  if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
   if (method !== 'GET') flashSaved();
   return r.json();
 }
 async function apiUpload(file) {
   let r;
   try { r = await fetch('/api/attachments?name=' + encodeURIComponent(file.name), { method: 'POST', body: file }); }
-  catch { throw new Error('pièces jointes indisponibles hors ligne : le PC ne répond pas'); }
-  if (!r.ok) throw new Error('upload échoué');
+  catch { throw new Error(translate("pièces jointes indisponibles hors ligne : le PC ne répond pas")); }
+  if (!r.ok) throw new Error(translate("upload échoué"));
   flashSaved();
   return r.json();
 }
 let flashTimer = null;
 function flashSaved() {
-  saveState.textContent = '✓ enregistré ' + new Date().toLocaleTimeString().slice(0, 5);
+  saveState.textContent = translate("✓ enregistré {{time}}", { time: new Date().toLocaleTimeString(getCurrentLanguage()).slice(0, 5) });
   saveState.classList.add('saved');
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { saveState.textContent = '● local'; saveState.classList.remove('saved'); }, 2500);
+  flashTimer = setTimeout(() => { saveState.textContent = translate("● local"); saveState.classList.remove('saved'); }, 2500);
 }
 async function reload() {
   state.journal = await api('GET', '/api/journal');
@@ -86,11 +86,11 @@ function toast(msg, action) {
 function frequencies(list) {
   const m = new Map();
   for (const x of list) { const k = x.trim(); if (k) m.set(k, (m.get(k) || 0) + 1); }
-  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'fr')).map(x => x[0]);
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], getCurrentLanguage())).map(x => x[0]);
 }
 function allTags() { return frequencies(state.journal.events.flatMap(e => e.tags || [])); }
 function allEmotions() { return frequencies(state.journal.events.flatMap(e => (e.emotions || []).map(x => x.nom))); }
-function sortedPersons() { return [...state.journal.persons].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')); }
+function sortedPersons() { return [...state.journal.persons].sort((a, b) => a.nom.localeCompare(b.nom, getCurrentLanguage())); }
 function updateDatalists() {
   const opt = (v) => `<option value="${esc(v)}"></option>`;
   document.getElementById('dl-tags').innerHTML = allTags().map(opt).join('');
@@ -110,7 +110,7 @@ function fmtISO(ms) {
 }
 function fmtPretty(s) { // "2019-06-15" -> "15 juin 2019"
   if (!s) return '';
-  const months = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
+  const months = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'].map((month) => translate(month));
   const [y, m, d] = s.split('-').map(Number);
   return d + ' ' + months[m - 1] + ' ' + y;
 }
@@ -128,7 +128,7 @@ function evSpan(ev) { // {inf, sup, known}
 }
 function isOngoing(ev) { return ev.fin?.precision === ONGOING; }
 function endText(ev) { // end label of a period
-  if (isOngoing(ev)) return 'aujourd’hui (en cours)';
+  if (isOngoing(ev)) return translate("aujourd’hui (en cours)");
   return ev.fin.label || fmtPretty(ev.fin.borneSup || ev.fin.borneInf);
 }
 function isPeriod(ev) {
@@ -183,8 +183,8 @@ function passesFilters(ev, f) {
   return true;
 }
 function describeFilters(f) {
-  return [f.q && `texte « ${f.q} »`, f.person && personName(f.person), f.tag && `#${f.tag}`, f.emotion,
-    f.precision && PRECISION_LABELS[f.precision], f.status && STATUS_LABELS[f.status], f.yearMin && `à partir de ${f.yearMin}`, f.yearMax && `jusqu’à ${f.yearMax}`]
+  return [f.q && translate("texte « {{query}} »", { query: f.q }), f.person && personName(f.person), f.tag && `#${f.tag}`, f.emotion,
+    f.precision && PRECISION_LABELS[f.precision], f.status && STATUS_LABELS[f.status], f.yearMin && translate("à partir de {{yearMin}}", { yearMin: f.yearMin }), f.yearMax && translate("jusqu’à {{yearMax}}", { yearMax: f.yearMax })]
     .filter(Boolean).join(', ');
 }
 function showInSearch(filters) {
@@ -266,7 +266,7 @@ document.getElementById('tiroir-fermer').addEventListener('click', () => closeEd
 function openEditor(ev, prefilled) {
   if (!drawerEl.hidden && !closeEditor()) return;
   drawer.returnFocus = document.activeElement;
-  document.getElementById('tiroir-titre').textContent = ev ? 'Modifier l’événement' : 'Nouvel événement';
+  document.getElementById('tiroir-titre').textContent = ev ? translate("Modifier l’événement") : translate("Nouvel événement");
   drawerBody.innerHTML = eventFormHtml(ev, ev || prefilled || {});
   drawerEl.hidden = false; overlay.hidden = false;
   document.body.classList.add('tiroir-ouvert');
@@ -281,7 +281,7 @@ function openEditor(ev, prefilled) {
 
 function closeEditor(force) {
   if (drawerEl.hidden) return true;
-  if (!force && drawer.dirty && !confirm('Fermer sans enregistrer vos modifications ?')) return false;
+  if (!force && drawer.dirty && !confirm(translate("Fermer sans enregistrer vos modifications ?"))) return false;
   drawerEl.hidden = true; overlay.hidden = true;
   document.body.classList.remove('tiroir-ouvert');
   drawerBody.innerHTML = '';
@@ -301,85 +301,85 @@ function eventFormHtml(ev, src) {
   return `
   <form class="formulaire-ev" novalidate>
     <div class="defile">
-      <label for="fe-titre">${isThought ? 'Situation en quelques mots *' : 'Titre *'}</label>
-      <input type="text" id="fe-titre" name="titre" required value="${esc(src.titre || '')}" placeholder="${isThought ? 'ex. : mon chef ne m’a pas répondu' : 'En quelques mots : que s’est-il passé ?'}">
-      <label class="interrupteur"><input type="checkbox" name="aAborder" ${src.aAborder ? 'checked' : ''}><span></span> À aborder lors de la prochaine séance</label>
+      <label for="fe-titre">${isThought ? translate("Situation en quelques mots *") : translate("Titre *")}</label>
+      <input type="text" id="fe-titre" name="titre" required value="${esc(src.titre || '')}" placeholder="${isThought ? translate("ex. : mon chef ne m’a pas répondu") : translate("En quelques mots : que s’est-il passé ?")}">
+      <label class="interrupteur"><input type="checkbox" name="aAborder" ${src.aAborder ? 'checked' : ''}><span></span> ${esc(translate("À aborder lors de la prochaine séance"))}</label>
 
       <div class="ligne" style="margin-top:12px">
-        <div>${dateField('debut', src.debut, 'Quand ?', false)}</div>
-        <div>${dateField('fin', src.fin, 'Jusqu’à quand ?', true)}</div>
+        <div>${dateField('debut', src.debut, translate("Quand ?"), false)}</div>
+        <div>${dateField('fin', src.fin, translate("Jusqu’à quand ?"), true)}</div>
       </div>
 
       <div class="label-ligne">
-        <label for="fe-desc">${isThought ? 'Que s’est-il passé ? (faits)' : 'Description'}</label>
-        ${(state.journal.reglages.ia?.mode || 'off') !== 'off' ? '<button type="button" class="action secondaire petit bouton-ia" id="btn-ia" title="Propose date, personnes, émotions, tags, lieu à partir du texte">✨ Compléter avec l’IA</button>' : ''}
+        <label for="fe-desc">${isThought ? translate("Que s’est-il passé ? (faits)") : translate("Description")}</label>
+        ${(state.journal.reglages.ia?.mode || 'off') !== 'off' ? `<button type="button" class="action secondaire petit bouton-ia" id="btn-ia" title="${esc(translate("Propose date, personnes, émotions, tags, lieu à partir du texte"))}">${esc(translate("✨ Compléter avec l’IA"))}</button>` : ''}
       </div>
-      <textarea id="fe-desc" name="description" placeholder="Ce dont vous vous souvenez : faits, détails, ce que vous avez ressenti…">${esc(src.description || '')}</textarea>
+      <textarea id="fe-desc" name="description" placeholder="${esc(translate("Ce dont vous vous souvenez : faits, détails, ce que vous avez ressenti…"))}">${esc(src.description || '')}</textarea>
       <p class="aide" id="ia-msg" hidden></p>
 
       <details class="tcc" ${isThought ? 'open' : ''}>
-        <summary>Journal de pensées (TCC) <span class="muted">— analyser une pensée automatique</span></summary>
-        <label for="tcc-pensee">Pensée automatique : qu’est-ce qui vous est passé par la tête ?</label>
-        <textarea id="tcc-pensee" name="tcc-pensee" style="min-height:60px" placeholder="ex. : « il pense que je suis nul »">${esc(tcc.pensee || '')}</textarea>
-        <label>J’y crois à <b class="val-croyance">${tcc.croyance ?? 70}</b> %</label>
+        <summary>${esc(translate("Journal de pensées (TCC)"))} <span class="muted">${esc(translate("— analyser une pensée automatique"))}</span></summary>
+        <label for="tcc-pensee">${esc(translate("Pensée automatique : qu’est-ce qui vous est passé par la tête ?"))}</label>
+        <textarea id="tcc-pensee" name="tcc-pensee" style="min-height:60px" placeholder="${esc(translate("ex. : « il pense que je suis nul »"))}">${esc(tcc.pensee || '')}</textarea>
+        <label>${esc(translate("J’y crois à"))} <b class="val-croyance">${tcc.croyance ?? 70}</b> %</label>
         <input type="range" name="tcc-croyance" min="0" max="100" step="5" value="${tcc.croyance ?? 70}">
-        <label>Pièges de pensée repérés</label>
+        <label>${esc(translate("Pièges de pensée repérés"))}</label>
         <div class="chips" id="tcc-pieges">${TRAPS.map(([k, l, d]) => `<label class="choix-pers" title="${esc(d)}"><input type="checkbox" value="${k}" ${(tcc.pieges || []).includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>
-        <label for="tcc-alt">Pensée alternative, plus nuancée</label>
-        <textarea id="tcc-alt" name="tcc-alternative" style="min-height:60px" placeholder="Que dirais-je à un ami dans la même situation ?">${esc(tcc.alternative || '')}</textarea>
+        <label for="tcc-alt">${esc(translate("Pensée alternative, plus nuancée"))}</label>
+        <textarea id="tcc-alt" name="tcc-alternative" style="min-height:60px" placeholder="${esc(translate("Que dirais-je à un ami dans la même situation ?"))}">${esc(tcc.alternative || '')}</textarea>
         <div class="ligne">
-          <div><label>Croyance dans la pensée de départ, après : <b class="val-croyance-apres">${tcc.croyanceApres ?? 40}</b> %</label>
+          <div><label>${esc(translate("Croyance dans la pensée de départ, après :"))} <b class="val-croyance-apres">${tcc.croyanceApres ?? 40}</b> %</label>
             <input type="range" name="tcc-croyanceApres" min="0" max="100" step="5" value="${tcc.croyanceApres ?? 40}"></div>
-          <div><label>Intensité de l’émotion, après : <b class="val-emo-apres">${tcc.emotionApres ?? 5}</b>/10</label>
+          <div><label>${esc(translate("Intensité de l’émotion, après :"))} <b class="val-emo-apres">${tcc.emotionApres ?? 5}</b>/10</label>
             <input type="range" name="tcc-emotionApres" min="0" max="10" value="${tcc.emotionApres ?? 5}"></div>
         </div>
       </details>
 
-      <fieldset class="section"><legend>Qui ?</legend>
+      <fieldset class="section"><legend>${esc(translate("Qui ?"))}</legend>
         <div class="chips" id="pers-checks">
           ${sortedPersons().map(x => personChoiceHtml(x.id, x.nom, selectedIds.has(x.id))).join('')}
-          ${(src.newPersons || []).map(name => personChoiceHtml('new:' + name, name + ' (nouveau)', true)).join('')}
+          ${(src.newPersons || []).map(name => personChoiceHtml('new:' + name, translate("{{name}} (nouveau)", { name }), true)).join('')}
         </div>
-        <input type="text" id="new-pers" list="dl-personnes" placeholder="Ajouter une personne (nom puis Entrée)" style="margin-top:6px;max-width:320px">
+        <input type="text" id="new-pers" list="dl-personnes" placeholder="${esc(translate("Ajouter une personne (nom puis Entrée)"))}" style="margin-top:6px;max-width:320px">
       </fieldset>
 
-      <fieldset class="section"><legend>Ressenti</legend>
-        <label>Émotions et intensité (1 = faible, 10 = très forte)</label>
+      <fieldset class="section"><legend>${esc(translate("Ressenti"))}</legend>
+        <label>${esc(translate("Émotions et intensité (1 = faible, 10 = très forte)"))}</label>
         <div id="emotions-rows"></div>
-        <button type="button" class="action secondaire petit" id="btn-add-emo">+ une autre émotion</button>
+        <button type="button" class="action secondaire petit" id="btn-add-emo">${esc(translate("+ une autre émotion"))}</button>
 
-        <label for="tag-input">Tags / thèmes</label>
+        <label for="tag-input">${esc(translate("Tags / thèmes"))}</label>
         <div class="chips" id="tags-chips"></div>
-        <input type="text" id="tag-input" list="dl-tags" placeholder="ajouter un tag (Entrée ou virgule)" style="margin-top:4px;max-width:320px">
+        <input type="text" id="tag-input" list="dl-tags" placeholder="${esc(translate("ajouter un tag (Entrée ou virgule)"))}" style="margin-top:4px;max-width:320px">
       </fieldset>
 
-      <fieldset class="section"><legend>Où, dans quel contexte ?</legend>
+      <fieldset class="section"><legend>${esc(translate("Où, dans quel contexte ?"))}</legend>
         <div class="ligne">
-          <div><label for="fe-lieu">Lieu</label><input type="text" id="fe-lieu" name="lieu" value="${esc(src.lieu || '')}"></div>
-          <div><label for="fe-ctx">Contexte</label><input type="text" id="fe-ctx" name="contexte" value="${esc(src.contexte || '')}" placeholder="ex. : période d’examens, après le déménagement…"></div>
+          <div><label for="fe-lieu">${esc(translate("Lieu"))}</label><input type="text" id="fe-lieu" name="lieu" value="${esc(src.lieu || '')}"></div>
+          <div><label for="fe-ctx">${esc(translate("Contexte"))}</label><input type="text" id="fe-ctx" name="contexte" value="${esc(src.contexte || '')}" placeholder="${esc(translate("ex. : période d’examens, après le déménagement…"))}"></div>
         </div>
       </fieldset>
 
       <details ${hasLater ? 'open' : ''}>
-        <summary>Pour plus tard : hypothèse, liens, pièces jointes</summary>
-        <label for="fe-hyp">Hypothèse (schémas repérés en séance)</label>
+        <summary>${esc(translate("Pour plus tard : hypothèse, liens, pièces jointes"))}</summary>
+        <label for="fe-hyp">${esc(translate("Hypothèse (schémas repérés en séance)"))}</label>
         <textarea id="fe-hyp" name="hypothese" style="min-height:50px">${esc(src.hypothese || '')}</textarea>
 
-        <label>Liens avec d’autres événements</label>
+        <label>${esc(translate("Liens avec d’autres événements"))}</label>
         <div id="liens-rows"></div>
-        <button type="button" class="action secondaire petit" id="btn-add-lien">+ lien</button>
+        <button type="button" class="action secondaire petit" id="btn-add-lien">${esc(translate("+ lien"))}</button>
 
-        <label for="pj-input">Pièces jointes</label>
+        <label for="pj-input">${esc(translate("Pièces jointes"))}</label>
         <input type="file" id="pj-input" multiple>
         <div class="chips" id="pj-list"></div>
       </details>
     </div>
     <div class="pied">
-      <button class="action" type="submit">${ev ? 'Enregistrer' : 'Créer l’événement'}</button>
-      <button class="action secondaire" type="button" id="btn-annuler">Annuler</button>
-      <span class="muted"><kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour enregistrer · <kbd>Échap</kbd> pour fermer</span>
+      <button class="action" type="submit">${ev ? translate("Enregistrer") : translate("Créer l’événement")}</button>
+      <button class="action secondaire" type="button" id="btn-annuler">${esc(translate("Annuler"))}</button>
+      <span class="muted"><kbd>Ctrl</kbd>+<kbd>${esc(translate("Entrée"))}</kbd> ${esc(translate("pour enregistrer ·"))} <kbd>${esc(translate("Échap"))}</kbd> ${esc(translate("pour fermer"))}</span>
       <span class="espace"></span>
-      ${ev ? '<button class="action danger petit" type="button" id="btn-suppr">Supprimer</button>' : ''}
+      ${ev ? `<button class="action danger petit" type="button" id="btn-suppr">${esc(translate("Supprimer"))}</button>` : ''}
       <p class="msg-erreur" id="form-msg" style="width:100%;margin:0" role="alert"></p>
     </div>
   </form>`;
@@ -392,12 +392,12 @@ function personChoiceHtml(value, name, checked) {
 function dateField(prefix, val, title, isEnd) {
   const v = val || { precision: 'inconnue', valeur: '', label: '', borneInf: null, borneSup: null };
   const labels = {
-    exacte: 'Date exacte',
-    approximative: 'Approximative (été 2019, vers 2015…)',
-    fourchette: 'Entre deux dates',
-    inconnue: isEnd ? 'Pas de fin (événement ponctuel)' : 'Je ne sais pas',
+    exacte: translate("Date exacte"),
+    approximative: translate("Approximative (été 2019, vers 2015…)"),
+    fourchette: translate("Entre deux dates"),
+    inconnue: isEnd ? translate("Pas de fin (événement ponctuel)") : translate("Je ne sais pas"),
   };
-  if (isEnd) labels[ONGOING] = 'Toujours en cours';
+  if (isEnd) labels[ONGOING] = translate("Toujours en cours");
   const choices = isEnd ? [...PRECISION_VALUES, ONGOING] : PRECISION_VALUES;
   return `
   <div class="champ-date">
@@ -406,48 +406,48 @@ function dateField(prefix, val, title, isEnd) {
       ${choices.map(p => `<option value="${p}" ${v.precision === p ? 'selected' : ''}>${labels[p]}</option>`).join('')}
     </select>
     <div class="cd-exacte" style="margin-top:6px">
-      <input type="date" name="${prefix}-valeur" value="${esc(v.valeur || v.borneInf || '')}" aria-label="date">
+      <input type="date" name="${prefix}-valeur" value="${esc(v.valeur || v.borneInf || '')}" aria-label="${esc(translate("date"))}">
     </div>
     <div class="cd-plage" style="margin-top:6px">
-      <input type="text" name="${prefix}-label" placeholder="ex. : été 2019, vers 2015, avant 2010" value="${esc(v.precision === 'exacte' ? '' : (v.label || ''))}" aria-label="description de la date">
+      <input type="text" name="${prefix}-label" placeholder="${esc(translate("ex. : été 2019, vers 2015, avant 2010"))}" value="${esc(v.precision === 'exacte' ? '' : (v.label || ''))}" aria-label="${esc(translate("description de la date"))}">
       <div class="presets cd-presets">
-        <input type="number" class="preset-annee" placeholder="année" min="1900" max="2100" aria-label="année" value="${esc((v.borneInf || '').slice(0, 4))}">
-        ${[['ete', 'été'], ['printemps', 'printemps'], ['automne', 'automne'], ['hiver', 'hiver'], ['vers', 'vers…'], ['avant', 'avant…'], ['enfance', 'enfance']]
+        <input type="number" class="preset-annee" placeholder="${esc(translate("année"))}" min="1900" max="2100" aria-label="${esc(translate("année"))}" value="${esc((v.borneInf || '').slice(0, 4))}">
+        ${[['ete', translate("été")], ['printemps', translate("printemps")], ['automne', translate("automne")], ['hiver', translate("hiver")], ['vers', translate("vers…")], ['avant', translate("avant…")], ['enfance', translate("enfance")]]
           .map(([k, l]) => `<button type="button" class="action secondaire petit" data-preset="${k}">${l}</button>`).join('')}
       </div>
       <div class="ligne">
-        <div><label>au plus tôt</label><input type="date" name="${prefix}-borneInf" value="${esc(v.borneInf || '')}"></div>
-        <div><label>au plus tard</label><input type="date" name="${prefix}-borneSup" value="${esc(v.borneSup || '')}"></div>
+        <div><label>${esc(translate("au plus tôt"))}</label><input type="date" name="${prefix}-borneInf" value="${esc(v.borneInf || '')}"></div>
+        <div><label>${esc(translate("au plus tard"))}</label><input type="date" name="${prefix}-borneSup" value="${esc(v.borneSup || '')}"></div>
       </div>
     </div>
-    <div class="cd-inconnue aide">${isEnd ? 'Laissez ainsi pour un événement ponctuel.' : 'L’événement sera rangé dans la bande « date inconnue » de la frise. Vous pourrez préciser plus tard.'}</div>
-    ${isEnd ? '<div class="cd-en-cours aide">La période s’étend jusqu’à aujourd’hui et continue d’avancer sur la frise. Quand elle se termine, choisissez sa date de fin.</div>' : ''}
+    <div class="cd-inconnue aide">${isEnd ? translate("Laissez ainsi pour un événement ponctuel.") : translate("L’événement sera rangé dans la bande « date inconnue » de la frise. Vous pourrez préciser plus tard.")}</div>
+    ${isEnd ? `<div class="cd-en-cours aide">${esc(translate("La période s’étend jusqu’à aujourd’hui et continue d’avancer sur la frise. Quand elle se termine, choisissez sa date de fin."))}</div>` : ''}
   </div>`;
 }
 const TRAPS = [
-  ['tout-ou-rien', 'Tout ou rien', 'Voir les choses en noir ou blanc, sans nuance.'],
-  ['generalisation', 'Généralisation', '« Toujours », « jamais » à partir d’un seul fait.'],
-  ['filtre', 'Filtre mental', 'Ne retenir que le négatif.'],
-  ['disqualifier', 'Disqualifier le positif', '« Ça ne compte pas », « c’était de la chance ».'],
-  ['lecture-pensee', 'Lecture de pensée', 'Croire savoir ce que l’autre pense.'],
-  ['prediction', 'Erreur de prédiction', 'Prédire que ça va mal se passer.'],
-  ['catastrophe', 'Catastrophisme', 'Imaginer le pire scénario.'],
-  ['emotionnel', 'Raisonnement émotionnel', '« Je le ressens, donc c’est vrai ».'],
-  ['je-dois', '« Je dois »', 'Exigences rigides envers soi ou les autres.'],
-  ['etiquette', 'Étiquetage', '« Je suis nul », « il est méchant ».'],
-  ['personnalisation', 'Personnalisation', 'Se sentir responsable de tout.'],
+  ['tout-ou-rien', translate("Tout ou rien"), translate("Voir les choses en noir ou blanc, sans nuance.")],
+  ['generalisation', translate("Généralisation"), translate("« Toujours », « jamais » à partir d’un seul fait.")],
+  ['filtre', translate("Filtre mental"), translate("Ne retenir que le négatif.")],
+  ['disqualifier', translate("Disqualifier le positif"), translate("« Ça ne compte pas », « c’était de la chance ».")],
+  ['lecture-pensee', translate("Lecture de pensée"), translate("Croire savoir ce que l’autre pense.")],
+  ['prediction', translate("Erreur de prédiction"), translate("Prédire que ça va mal se passer.")],
+  ['catastrophe', translate("Catastrophisme"), translate("Imaginer le pire scénario.")],
+  ['emotionnel', translate("Raisonnement émotionnel"), translate("« Je le ressens, donc c’est vrai ».")],
+  ['je-dois', translate("« Je dois »"), translate("Exigences rigides envers soi ou les autres.")],
+  ['etiquette', translate("Étiquetage"), translate("« Je suis nul », « il est méchant ».")],
+  ['personnalisation', translate("Personnalisation"), translate("Se sentir responsable de tout.")],
 ];
 const TRAP_LABELS = Object.fromEntries(TRAPS.map(([k, l]) => [k, l]));
 
 // Keys are data-preset attribute values (DOM contract): do not rename.
 const PRESETS = {
-  ete: a => ({ label: `été ${a}`, inf: `${a}-06-01`, sup: `${a}-09-30` }),
-  hiver: a => ({ label: `hiver ${a}`, inf: `${a}-12-01`, sup: `${Number(a) + 1}-02-28` }),
-  printemps: a => ({ label: `printemps ${a}`, inf: `${a}-03-01`, sup: `${a}-05-31` }),
-  automne: a => ({ label: `automne ${a}`, inf: `${a}-09-01`, sup: `${a}-11-30` }),
-  vers: a => ({ label: `vers ${a}`, inf: `${a}-01-01`, sup: `${a}-12-31` }),
-  avant: a => ({ label: `avant ${a}`, inf: '1900-01-01', sup: `${a}-12-31` }),
-  enfance: () => ({ label: 'enfance', inf: '1975-01-01', sup: '2005-12-31' }),
+  ete: a => ({ label: translate("été {{year}}", { year: a }), inf: `${a}-06-01`, sup: `${a}-09-30` }),
+  hiver: a => ({ label: translate("hiver {{year}}", { year: a }), inf: `${a}-12-01`, sup: `${Number(a) + 1}-02-28` }),
+  printemps: a => ({ label: translate("printemps {{year}}", { year: a }), inf: `${a}-03-01`, sup: `${a}-05-31` }),
+  automne: a => ({ label: translate("automne {{year}}", { year: a }), inf: `${a}-09-01`, sup: `${a}-11-30` }),
+  vers: a => ({ label: translate("vers {{year}}", { year: a }), inf: `${a}-01-01`, sup: `${a}-12-31` }),
+  avant: a => ({ label: translate("avant {{year}}", { year: a }), inf: '1900-01-01', sup: `${a}-12-31` }),
+  enfance: () => ({ label: translate("enfance"), inf: '1975-01-01', sup: '2005-12-31' }),
 };
 
 function updateDateField(box) {
@@ -488,7 +488,7 @@ function initEventForm(host, ev, prefilled) {
     const yearInput = fs.querySelector('.preset-annee');
     if (!yearInput.value && btn.dataset.preset !== 'enfance') {
       yearInput.focus();
-      host.querySelector('#form-msg').textContent = 'Indiquez d’abord l’année dans la petite case « année ».';
+      host.querySelector('#form-msg').textContent = translate("Indiquez d’abord l’année dans la petite case « année ».");
       return;
     }
     host.querySelector('#form-msg').textContent = '';
@@ -504,10 +504,10 @@ function initEventForm(host, ev, prefilled) {
   function addEmotion(name, intensity) {
     const div = document.createElement('div');
     div.className = 'ligne-emo';
-    div.innerHTML = `<input type="text" class="emo-nom" list="dl-emotions" placeholder="ex. : colère, soulagement…" value="${esc(name || '')}" aria-label="émotion">
-      <input type="range" class="emo-int" min="1" max="10" value="${intensity || 5}" aria-label="intensité">
+    div.innerHTML = `<input type="text" class="emo-nom" list="dl-emotions" placeholder="${esc(translate("ex. : colère, soulagement…"))}" value="${esc(name || '')}" aria-label="${esc(translate("émotion"))}">
+      <input type="range" class="emo-int" min="1" max="10" value="${intensity || 5}" aria-label="${esc(translate("intensité"))}">
       <output>${intensity || 5}</output>
-      <button type="button" class="bouton-icone emo-del" aria-label="Retirer cette émotion" title="Retirer">✕</button>`;
+      <button type="button" class="bouton-icone emo-del" aria-label="${esc(translate("Retirer cette émotion"))}" title="${esc(translate("Retirer"))}">✕</button>`;
     const range = div.querySelector('.emo-int');
     range.addEventListener('input', () => { div.querySelector('output').textContent = range.value; });
     div.querySelector('.emo-del').addEventListener('click', () => { div.remove(); markDirty(); });
@@ -525,7 +525,7 @@ function initEventForm(host, ev, prefilled) {
   let tags = [...((ev || prefilled).tags || [])];
   function renderTags() {
     tagsHost.innerHTML = tags.map((t, i) =>
-      `<span class="chip tag-famille">${esc(t)} <button type="button" data-i="${i}" aria-label="Retirer le tag ${esc(t)}">✕</button></span>`).join('');
+      `<span class="chip tag-famille">${esc(t)} <button type="button" data-i="${i}" aria-label="${esc(translate("Retirer le tag {{tag}}", { tag: t }))}">✕</button></span>`).join('');
     tagsHost.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { tags.splice(Number(b.dataset.i), 1); renderTags(); markDirty(); }));
   }
   function addTypedTags() {
@@ -553,7 +553,7 @@ function initEventForm(host, ev, prefilled) {
     const value = existing ? existing.id : 'new:' + name;
     const already = [...checks.querySelectorAll('input')].find(c => c.value === value);
     if (already) already.checked = true;
-    else checks.insertAdjacentHTML('beforeend', personChoiceHtml(value, existing ? existing.nom : name + ' (nouveau)', true));
+    else checks.insertAdjacentHTML('beforeend', personChoiceHtml(value, existing ? existing.nom : translate("{{name}} (nouveau)", { name }), true));
     persInput.value = '';
     markDirty();
   }
@@ -565,15 +565,15 @@ function initEventForm(host, ev, prefilled) {
   // links
   const linksHost = host.querySelector('#liens-rows');
   let links = (ev?.liens || []).map(l => ({ ...l }));
-  const targets = state.journal.events.filter(e => !ev || e.id !== ev.id).sort((a, b) => a.titre.localeCompare(b.titre, 'fr'));
+  const targets = state.journal.events.filter(e => !ev || e.id !== ev.id).sort((a, b) => a.titre.localeCompare(b.titre, getCurrentLanguage()));
   function renderLinks() {
     linksHost.innerHTML = links.map((l, i) => `
       <div class="ligne-emo">
-        <select class="lien-cible" style="flex:1" aria-label="événement lié">
+        <select class="lien-cible" style="flex:1" aria-label="${esc(translate("événement lié"))}">
           ${targets.map(e => `<option value="${e.id}" ${l.cible === e.id ? 'selected' : ''}>${esc(e.titre)}</option>`).join('')}
         </select>
-        <input type="text" class="lien-type" style="flex:1" placeholder="nature du lien (cause, schéma…)" value="${esc(l.type || '')}" aria-label="nature du lien">
-        <button type="button" class="bouton-icone lien-del" data-i="${i}" aria-label="Retirer ce lien">✕</button>
+        <input type="text" class="lien-type" style="flex:1" placeholder="${esc(translate("nature du lien (cause, schéma…)"))}" value="${esc(l.type || '')}" aria-label="${esc(translate("nature du lien"))}">
+        <button type="button" class="bouton-icone lien-del" data-i="${i}" aria-label="${esc(translate("Retirer ce lien"))}">✕</button>
       </div>`).join('');
     linksHost.querySelectorAll('.lien-del').forEach(b => b.addEventListener('click', () => { links.splice(Number(b.dataset.i), 1); renderLinks(); markDirty(); }));
     linksHost.querySelectorAll('.lien-cible').forEach((s, i) => s.addEventListener('change', () => links[i].cible = s.value));
@@ -581,7 +581,7 @@ function initEventForm(host, ev, prefilled) {
   }
   renderLinks();
   host.querySelector('#btn-add-lien').addEventListener('click', () => {
-    if (!targets.length) { host.querySelector('#form-msg').textContent = 'Aucun autre événement à lier pour l’instant.'; return; }
+    if (!targets.length) { host.querySelector('#form-msg').textContent = translate("Aucun autre événement à lier pour l’instant."); return; }
     links.push({ cible: targets[0].id, type: '' });
     renderLinks();
     linksHost.querySelector('.ligne-emo:last-child select').focus();
@@ -593,13 +593,13 @@ function initEventForm(host, ev, prefilled) {
   function renderAttachments() {
     pjList.innerHTML = attachments.map((x, i) =>
       `<span class="chip"><a href="/api/attachments/${encodeURIComponent(x.id)}" target="_blank">${esc(x.nom)}</a>
-       <button type="button" data-i="${i}" aria-label="Retirer">✕</button></span>`).join('');
+       <button type="button" data-i="${i}" aria-label="${esc(translate("Retirer"))}">✕</button></span>`).join('');
     pjList.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { attachments.splice(Number(b.dataset.i), 1); renderAttachments(); markDirty(); }));
   }
   host.querySelector('#pj-input').addEventListener('change', async (e) => {
     try {
       for (const f of e.target.files) attachments.push(await apiUpload(f));
-    } catch (err) { host.querySelector('#form-msg').textContent = 'Erreur : ' + err.message; }
+    } catch (err) { host.querySelector('#form-msg').textContent = translate("Erreur : {{error}}", { error: err.message }); }
     renderAttachments();
     e.target.value = '';
   });
@@ -613,10 +613,10 @@ function initEventForm(host, ev, prefilled) {
       form.querySelector('[name="tcc-pensee"]').value].map(x => x.trim()).filter(Boolean).join('\n\n');
     btnIA.disabled = true;
     const buttonLabel = btnIA.textContent;
-    btnIA.textContent = '✨ Analyse en cours…';
+    btnIA.textContent = translate("✨ Analyse en cours…");
     iaMsg.hidden = false; iaMsg.className = 'aide';
     iaMsg.textContent = state.journal.reglages.ia.mode === 'cloud'
-      ? 'Le texte est envoyé à l’API Claude (Anthropic)…' : 'Analyse locale avec Ollama, cela peut prendre une minute…';
+      ? translate("Le texte est envoyé à l’API Claude (Anthropic)…") : translate("Analyse locale avec Ollama, cela peut prendre une minute…");
     try {
       // Request key « texte » and response keys « modele »/« resultat » are an API contract.
       const { resultat: r, source, modele: model } = await api('POST', '/api/ia/completer', { texte: text });
@@ -633,7 +633,7 @@ function initEventForm(host, ev, prefilled) {
           form.querySelector('[name="debut-borneSup"]').value = end;
         }
         updateDateField(selDebut.closest('.champ-date'));
-        additions.push('date (' + (r.date.libelle || fmtPretty(r.date.debut)) + ')');
+        additions.push(translate("date ({{dateLabel}})", { dateLabel: r.date.libelle || fmtPretty(r.date.debut) }));
       }
       for (const name of r.personnes || []) {
         const before = host.querySelectorAll('#pers-checks input:checked').length;
@@ -656,15 +656,15 @@ function initEventForm(host, ev, prefilled) {
       if (tags.length > nbTags) { renderTags(); additions.push(...tags.slice(nbTags).map(t => '#' + t)); }
       for (const [field, val] of [['lieu', r.lieu], ['contexte', r.contexte]]) {
         const inp = form.querySelector(`[name="${field}"]`);
-        if (val && !inp.value.trim()) { inp.value = val; additions.push(field + ' : ' + val); }
+        if (val && !inp.value.trim()) { inp.value = val; additions.push(translate("{{field}} : {{fieldValue}}", { field: translate(field), fieldValue: val })); }
       }
       if (additions.length) markDirty();
       iaMsg.textContent = additions.length
-        ? `Ajouté par l’IA (${source === 'cloud' ? 'Claude' : 'locale'}, ${model}) : ${additions.join(', ')}. Vérifiez avant d’enregistrer.`
-        : 'L’IA n’a rien trouvé à ajouter.';
+        ? translate("Ajouté par l’IA ({{source}}, {{model}}) : {{additions}}. Vérifiez avant d’enregistrer.", { source: source === 'cloud' ? 'Claude' : translate("locale"), model, additions: additions.join(', ') })
+        : translate("L’IA n’a rien trouvé à ajouter.");
     } catch (err) {
       iaMsg.className = 'msg-erreur';
-      iaMsg.textContent = 'IA : ' + err.message;
+      iaMsg.textContent = translate("IA : {{error}}", { error: err.message });
     } finally { btnIA.disabled = false; btnIA.textContent = buttonLabel; }
   });
 
@@ -677,7 +677,7 @@ function initEventForm(host, ev, prefilled) {
     addTypedPerson();
     const title = form.querySelector('[name="titre"]').value.trim();
     if (!title) {
-      msg.textContent = 'Le titre est obligatoire.';
+      msg.textContent = translate("Le titre est obligatoire.");
       form.querySelector('[name="titre"]').focus();
       return;
     }
@@ -703,12 +703,12 @@ function initEventForm(host, ev, prefilled) {
     }
     const start = readDate('debut') || { precision: 'inconnue', valeur: '', label: 'date inconnue', borneInf: null, borneSup: null };
     if (start.precision !== 'inconnue' && !start.borneInf) {
-      msg.textContent = 'Pour placer l’événement sur la frise, indiquez une année ou des dates « au plus tôt / au plus tard ».';
+      msg.textContent = translate("Pour placer l’événement sur la frise, indiquez une année ou des dates « au plus tôt / au plus tard ».");
       return;
     }
     const endRead = readDate('fin');
     if (endRead && endRead.borneSup && start.borneInf && endRead.borneSup < start.borneInf) {
-      msg.textContent = 'La fin est antérieure au début : vérifiez les dates.';
+      msg.textContent = translate("La fin est antérieure au début : vérifiez les dates.");
       return;
     }
     const btn = form.querySelector('[type="submit"]');
@@ -759,26 +759,26 @@ function initEventForm(host, ev, prefilled) {
       else await api('POST', '/api/events', data);
       await reload();
       closeEditor(true);
-      toast(ev ? 'Modifications enregistrées' : `« ${title} » ajouté au journal`);
+      toast(ev ? translate("Modifications enregistrées") : translate("« {{title}} » ajouté au journal", { title }));
       refresh();
     } catch (err) {
-      msg.textContent = 'Erreur : ' + err.message;
+      msg.textContent = translate("Erreur : {{error}}", { error: err.message });
       btn.disabled = false;
     }
   });
 
   const del = host.querySelector('#btn-suppr');
   if (del) del.addEventListener('click', async () => {
-    if (!confirm(`Supprimer « ${ev.titre} » ?`)) return;
+    if (!confirm(translate("Supprimer « {{title}} » ?", { title: ev.titre }))) return;
     await api('DELETE', '/api/events/' + ev.id);
     await reload();
     closeEditor(true);
     refresh();
-    toast('Événement supprimé', { label: 'Annuler', fn: async () => {
+    toast(translate("Événement supprimé"), { label: translate("Annuler"), fn: async () => {
       await api('POST', '/api/events', ev);   // same id: links stay valid
       await reload();
       refresh();
-      toast('Événement restauré');
+      toast(translate("Événement restauré"));
     } });
   });
   host.querySelector('#btn-annuler').addEventListener('click', () => closeEditor());
@@ -806,15 +806,19 @@ function eventCard(ev, words) {
   if (!Array.isArray(words)) words = null; // called via map(eventCard): the 2nd argument is the index
   const s = evSpan(ev);
   const prec = ev.debut?.precision || 'inconnue';
-  const dateText = !s.known ? 'date inconnue'
-    : isPeriod(ev) ? `${fmtPretty(ev.debut.borneInf)} → ${isOngoing(ev) ? 'aujourd’hui' : fmtPretty(ev.fin.borneSup || ev.fin.borneInf)} (${isOngoing(ev) ? 'en cours' : 'période'})`
+  const dateText = !s.known ? translate("date inconnue")
+    : isPeriod(ev) ? translate("{{start}} → {{end}} ({{status}})", {
+      start: fmtPretty(ev.debut.borneInf),
+      end: isOngoing(ev) ? translate("aujourd’hui") : fmtPretty(ev.fin.borneSup || ev.fin.borneInf),
+      status: isOngoing(ev) ? translate("en cours") : translate("période"),
+    })
     : (ev.debut.label || fmtPretty(ev.debut.valeur || ev.debut.borneInf));
-  return `<div class="carte-ev ${esc(s.known ? prec : 'inconnue')}" data-ev="${ev.id}" tabindex="0" role="button" title="Ouvrir pour lire ou modifier">
+  return `<div class="carte-ev ${esc(s.known ? prec : 'inconnue')}" data-ev="${ev.id}" tabindex="0" role="button" title="${esc(translate("Ouvrir pour lire ou modifier"))}">
     <span class="titre">${highlight(ev.titre, words)}</span>
-    ${s.known && prec !== 'exacte' ? `<span class="badge-prec ${esc(prec)}">${esc(prec)}</span>` : ''}
-    ${isOngoing(ev) ? '<span class="badge-prec en-cours" title="Toujours en cours">en cours</span>' : ''}
-    ${ev.type === 'pensee' ? '<span class="badge-prec tcc">pensée</span>' : ''}
-    ${ev.aAborder ? '<span class="badge-prec seance" title="À aborder lors de la prochaine séance">📌 séance</span>' : ''}
+    ${s.known && prec !== 'exacte' ? `<span class="badge-prec ${esc(prec)}">${esc(translate(prec))}</span>` : ''}
+    ${isOngoing(ev) ? `<span class="badge-prec en-cours" title="${esc(translate("Toujours en cours"))}">${esc(translate("en cours"))}</span>` : ''}
+    ${ev.type === 'pensee' ? `<span class="badge-prec tcc">${esc(translate("pensée"))}</span>` : ''}
+    ${ev.aAborder ? `<span class="badge-prec seance" title="${esc(translate("À aborder lors de la prochaine séance"))}">${esc(translate("📌 séance"))}</span>` : ''}
     <div class="meta">${esc(dateText)}${ev.lieu ? ' · ' + esc(ev.lieu) : ''}${(ev.personnes || []).length ? ' · ' + ev.personnes.map(p => esc(personName(p))).join(', ') : ''}</div>
     ${(ev.emotions || []).length || (ev.tags || []).length ? `<div class="meta">${(ev.emotions || []).map(e => `<span class="emotion-chip">${esc(e.nom)} <b>${e.intensite}</b><span class="barre-intensite" style="width:${e.intensite * 4}px"></span></span>`).join(' ')}
       ${(ev.tags || []).map(t => `<span class="chip tag-famille">${esc(t)}</span>`).join(' ')}</div>` : ''}
@@ -828,48 +832,48 @@ function eventCard(ev, words) {
 // =====================================================================
 function renderQuickEntry() {
   app.innerHTML = `
-  <div class="entete-vue"><h2>Saisie rapide</h2></div>
+  <div class="entete-vue"><h2>${esc(translate("Saisie rapide"))}</h2></div>
   <div class="grille-saisie">
   <div class="colonne-principale">
   <div class="panneau">
-    <p class="muted" style="margin-top:0">Un titre suffit — tout le reste est facultatif et peut être complété plus tard.
-    Idée floue, date inconnue : capturez maintenant, précisez ensuite.</p>
+    <p class="muted" style="margin-top:0">${esc(translate("Un titre suffit — tout le reste est facultatif et peut être complété plus tard."))}
+    ${esc(translate("Idée floue, date inconnue : capturez maintenant, précisez ensuite."))}</p>
     <form id="form-rapide" autocomplete="off">
-      <label for="q-titre">Que s’est-il passé ? *</label>
-      <input type="text" id="q-titre" required placeholder="ex. : dispute avec Thomas, rêve étrange…">
+      <label for="q-titre">${esc(translate("Que s’est-il passé ? *"))}</label>
+      <input type="text" id="q-titre" required placeholder="${esc(translate("ex. : dispute avec Thomas, rêve étrange…"))}">
       <div class="ligne">
-        <div><label for="q-date">Date exacte</label><input type="date" id="q-date"></div>
-        <div class="ou">ou</div>
-        <div><label for="q-annee">Année approximative</label><input type="number" id="q-annee" min="1900" max="2100" placeholder="ex. : 2015"></div>
+        <div><label for="q-date">${esc(translate("Date exacte"))}</label><input type="date" id="q-date"></div>
+        <div class="ou">${esc(translate("ou"))}</div>
+        <div><label for="q-annee">${esc(translate("Année approximative"))}</label><input type="number" id="q-annee" min="1900" max="2100" placeholder="${esc(translate("ex. : 2015"))}"></div>
       </div>
       <div class="ligne">
-        <div><label for="q-emotion">Émotion dominante</label><input type="text" id="q-emotion" list="dl-emotions" placeholder="ex. : colère"></div>
-        <div><label for="q-int">Intensité : <b id="q-int-val">5</b>/10</label><input type="range" id="q-int" min="1" max="10" value="5" style="width:100%"></div>
+        <div><label for="q-emotion">${esc(translate("Émotion dominante"))}</label><input type="text" id="q-emotion" list="dl-emotions" placeholder="${esc(translate("ex. : colère"))}"></div>
+        <div><label for="q-int">${esc(translate("Intensité :"))} <b id="q-int-val">5</b>/10</label><input type="range" id="q-int" min="1" max="10" value="5" style="width:100%"></div>
       </div>
       <div class="ligne">
-        <div><label for="q-tags">Tags (séparés par des virgules)</label><input type="text" id="q-tags" placeholder="famille, travail…">
+        <div><label for="q-tags">${esc(translate("Tags (séparés par des virgules)"))}</label><input type="text" id="q-tags" placeholder="${esc(translate("famille, travail…"))}">
           <div class="chips" id="sugg-tags"></div></div>
-        <div><label for="q-personnes">Personnes impliquées (séparées par des virgules)</label><input type="text" id="q-personnes" placeholder="noms">
+        <div><label for="q-personnes">${esc(translate("Personnes impliquées (séparées par des virgules)"))}</label><input type="text" id="q-personnes" placeholder="${esc(translate("noms"))}">
           <div class="chips" id="sugg-pers"></div></div>
       </div>
       <div class="boutons">
-        <button class="action" type="submit">Enregistrer</button>
-        <button class="action secondaire" type="button" id="btn-complet">Plus de détails…</button>
-        <span class="muted">Entrée pour enregistrer · « Plus de détails » reprend ce que vous avez déjà tapé</span>
+        <button class="action" type="submit">${esc(translate("Enregistrer"))}</button>
+        <button class="action secondaire" type="button" id="btn-complet">${esc(translate("Plus de détails…"))}</button>
+        <span class="muted">${esc(translate("Entrée pour enregistrer · « Plus de détails » reprend ce que vous avez déjà tapé"))}</span>
       </div>
       <p class="msg-erreur" id="q-msg" role="alert"></p>
     </form>
   </div>
-  <div class="entete-vue"><h3>Dernières saisies</h3><a href="#/recherche" class="muted">tout voir →</a></div>
+  <div class="entete-vue"><h3>${esc(translate("Dernières saisies"))}</h3><a href="#/recherche" class="muted">${esc(translate("tout voir →"))}</a></div>
   <div id="dernieres"></div>
   </div>
   <aside class="colonne-laterale">
     <div class="panneau" id="carte-humeur"></div>
     <div class="panneau" id="carte-idee"></div>
     <div class="panneau">
-      <h3 class="titre-carte">Journal de pensées</h3>
-      <p class="muted">Une pensée qui tourne en boucle ? Analysez-la : situation, pensée automatique, pièges, pensée alternative.</p>
-      <button class="action secondaire" id="btn-tcc" style="width:100%">🧠 Analyser une pensée</button>
+      <h3 class="titre-carte">${esc(translate("Journal de pensées"))}</h3>
+      <p class="muted">${esc(translate("Une pensée qui tourne en boucle ? Analysez-la : situation, pensée automatique, pièges, pensée alternative."))}</p>
+      <button class="action secondaire" id="btn-tcc" style="width:100%">${esc(translate("🧠 Analyser une pensée"))}</button>
     </div>
   </aside>
   </div>`;
@@ -886,7 +890,7 @@ function renderQuickEntry() {
       const host = $(hostId);
       const already = new Set(splitCommas($(inputId).value).map(x => x.toLowerCase()));
       const available = values.filter(v => !already.has(v.toLowerCase())).slice(0, 8);
-      host.innerHTML = available.map(v => `<button type="button" class="chip" title="Ajouter « ${esc(v)} »">+ ${esc(v)}</button>`).join('');
+      host.innerHTML = available.map(v => `<button type="button" class="chip" title="${esc(translate("Ajouter « {{suggestion}} »", { suggestion: v }))}">+ ${esc(v)}</button>`).join('');
       host.querySelectorAll('button').forEach((b, i) => b.addEventListener('click', () => {
         const inp = $(inputId);
         inp.value = [...splitCommas(inp.value), available[i]].join(', ');
@@ -915,7 +919,7 @@ function renderQuickEntry() {
     const start = date
       ? { precision: 'exacte', valeur: date, label: fmtPretty(date), borneInf: date, borneSup: date }
       : /^\d{4}$/.test(year)
-        ? { precision: 'approximative', valeur: '', label: `vers ${year}`, borneInf: `${year}-01-01`, borneSup: `${year}-12-31` }
+        ? { precision: 'approximative', valeur: '', label: translate("vers {{year}}", { year }), borneInf: `${year}-01-01`, borneSup: `${year}-12-31` }
         : { precision: 'inconnue', valeur: '', label: 'date inconnue', borneInf: null, borneSup: null };
     return {
       titre: $('q-titre').value.trim(), description: '', debut: start, fin: null, personnes: personIds, newPersons,
@@ -928,7 +932,7 @@ function renderQuickEntry() {
   $('form-rapide').addEventListener('submit', async (e) => {
     e.preventDefault();
     const d = readQuickEntry();
-    if (!d.titre) { $('q-msg').textContent = 'Donnez au moins un titre.'; $('q-titre').focus(); return; }
+    if (!d.titre) { $('q-msg').textContent = translate("Donnez au moins un titre."); $('q-titre').focus(); return; }
     $('q-msg').textContent = '';
     try {
       for (const name of d.newPersons) d.personnes.push((await api('POST', '/api/persons', { nom: name })).id);
@@ -940,8 +944,8 @@ function renderQuickEntry() {
       suggestions();
       renderLatest();
       $('q-titre').focus();
-      toast(`« ${created.titre} » enregistré`, { label: 'Compléter', fn: () => { const ev = findEvent(created.id); if (ev) openEditor(ev); } });
-    } catch (err) { $('q-msg').textContent = 'Erreur : ' + err.message; }
+      toast(translate("« {{title}} » enregistré", { title: created.titre }), { label: translate("Compléter"), fn: () => { const ev = findEvent(created.id); if (ev) openEditor(ev); } });
+    } catch (err) { $('q-msg').textContent = translate("Erreur : {{error}}", { error: err.message }); }
   });
 
   $('btn-complet').addEventListener('click', () => {
@@ -966,7 +970,7 @@ function renderLatest() {
   if (!el) return;
   // journal insertion order: most recently added first
   const evs = state.journal.events.slice(-6).reverse();
-  el.innerHTML = evs.length ? evs.map(eventCard).join('') : '<p class="muted">Aucun événement pour l’instant.</p>';
+  el.innerHTML = evs.length ? evs.map(eventCard).join('') : `<p class="muted">${esc(translate("Aucun événement pour l’instant."))}</p>`;
 }
 
 // =====================================================================
@@ -980,19 +984,19 @@ function renderSearch() {
   <div class="entete-vue"><h2>Recherche</h2><span class="muted" id="rf-count"></span></div>
   <div class="panneau">
     <div class="barre-filtres">
-      <input type="search" id="rf-q" value="${esc(f.q)}" placeholder="Rechercher dans les titres, descriptions, lieux, tags, personnes…" aria-label="Recherche texte">
+      <input type="search" id="rf-q" value="${esc(f.q)}" placeholder="${esc(translate("Rechercher dans les titres, descriptions, lieux, tags, personnes…"))}" aria-label="${esc(translate("Recherche texte"))}">
     </div>
     <div class="barre-filtres" style="margin-top:8px">
-      <select id="rf-pers" aria-label="Personne">${opts('Toutes les personnes', sortedPersons(), f.person, p => p.id, p => p.nom)}</select>
-      <select id="rf-tag" aria-label="Tag">${opts('Tous les tags', [...allTags()].sort((a, b) => a.localeCompare(b, 'fr')), f.tag)}</select>
-      <select id="rf-emo" aria-label="Émotion">${opts('Toutes les émotions', [...allEmotions()].sort((a, b) => a.localeCompare(b, 'fr')), f.emotion)}</select>
-      <select id="rf-prec" aria-label="Précision de la date">${opts('Toutes les précisions', PRECISION_VALUES, f.precision, x => x, x => PRECISION_LABELS[x])}</select>
-      <select id="rf-statut" aria-label="En cours ou terminé">${opts('En cours ou non', STATUSES, f.status, x => x[0], x => x[1])}</select>
-      <input type="number" id="rf-amin" value="${esc(f.yearMin)}" placeholder="depuis (année)" aria-label="depuis l’année">
-      <input type="number" id="rf-amax" value="${esc(f.yearMax)}" placeholder="jusqu’à (année)" aria-label="jusqu’à l’année">
-      <button type="button" class="lien" id="rf-reset">Réinitialiser</button>
+      <select id="rf-pers" aria-label="${esc(translate("Personne"))}">${opts(translate("Toutes les personnes"), sortedPersons(), f.person, p => p.id, p => p.nom)}</select>
+      <select id="rf-tag" aria-label="${esc(translate("Tag"))}">${opts(translate("Tous les tags"), [...allTags()].sort((a, b) => a.localeCompare(b, getCurrentLanguage())), f.tag)}</select>
+      <select id="rf-emo" aria-label="${esc(translate("Émotion"))}">${opts(translate("Toutes les émotions"), [...allEmotions()].sort((a, b) => a.localeCompare(b, getCurrentLanguage())), f.emotion)}</select>
+      <select id="rf-prec" aria-label="${esc(translate("Précision de la date"))}">${opts(translate("Toutes les précisions"), PRECISION_VALUES, f.precision, x => x, x => PRECISION_LABELS[x])}</select>
+      <select id="rf-statut" aria-label="${esc(translate("En cours ou terminé"))}">${opts(translate("En cours ou non"), STATUSES, f.status, x => x[0], x => x[1])}</select>
+      <input type="number" id="rf-amin" value="${esc(f.yearMin)}" placeholder="${esc(translate("depuis (année)"))}" aria-label="${esc(translate("depuis l’année"))}">
+      <input type="number" id="rf-amax" value="${esc(f.yearMax)}" placeholder="${esc(translate("jusqu’à (année)"))}" aria-label="${esc(translate("jusqu’à l’année"))}">
+      <button type="button" class="lien" id="rf-reset">${esc(translate("Réinitialiser"))}</button>
       <span style="flex:1"></span>
-      <button type="button" class="action secondaire petit" id="rf-export">Exporter cette sélection →</button>
+      <button type="button" class="action secondaire petit" id="rf-export">${esc(translate("Exporter cette sélection →"))}</button>
     </div>
   </div>
   <div id="rf-resultats"></div>`;
@@ -1006,10 +1010,12 @@ function renderSearch() {
     }
     const results = state.journal.events.filter(ev => passesFilters(ev, state.filters)).sort(byChrono);
     const filterDesc = describeFilters(state.filters);
-    document.getElementById('rf-count').textContent = `${results.length} événement(s)${filterDesc ? ' — ' + filterDesc : ''} · ordre chronologique`;
+    document.getElementById('rf-count').textContent = filterDesc
+      ? translate("{{count}} événement(s) — {{filters}} · ordre chronologique", { count: results.length, filters: filterDesc })
+      : translate("{{count}} événement(s) · ordre chronologique", { count: results.length });
     const words = state.filters.q.split(/\s+/).filter(Boolean);
     document.getElementById('rf-resultats').innerHTML = results.map(ev => eventCard(ev, words)).join('')
-      || `<p class="muted">Aucun résultat.${filterDesc ? ' Essayez de retirer un filtre.' : ''}</p>`;
+      || `<p class="muted">${esc(translate("Aucun résultat."))}${filterDesc ? ' ' + esc(translate("Essayez de retirer un filtre.")) : ''}</p>`;
   };
   for (const [id] of FIELDS) document.getElementById(id).addEventListener('input', update);
   document.getElementById('rf-reset').addEventListener('click', () => { state.filters = { ...EMPTY_FILTERS }; renderSearch(); });
@@ -1025,12 +1031,12 @@ function renderSearch() {
 function renderPersons() {
   const ps = sortedPersons();
   app.innerHTML = `
-  <div class="entete-vue"><h2>Personnes</h2><span class="muted">${ps.length} personne(s)</span></div>
+  <div class="entete-vue"><h2>Personnes</h2><span class="muted">${esc(translate("{{count}} personne(s)", { count: ps.length }))}</span></div>
   <form class="panneau" id="np-form" autocomplete="off">
     <div class="ligne" style="align-items:flex-end">
-      <div><label for="np-nom">Nom</label><input type="text" id="np-nom" placeholder="Nom de la nouvelle personne"></div>
-      <div><label for="np-alias">Alias (facultatif)</label><input type="text" id="np-alias" placeholder="ex. : mon frère"></div>
-      <div style="flex:0 0 auto;min-width:0"><button class="action" type="submit">+ Ajouter</button></div>
+      <div><label for="np-nom">${esc(translate("Nom"))}</label><input type="text" id="np-nom" placeholder="${esc(translate("Nom de la nouvelle personne"))}"></div>
+      <div><label for="np-alias">${esc(translate("Alias (facultatif)"))}</label><input type="text" id="np-alias" placeholder="${esc(translate("ex. : mon frère"))}"></div>
+      <div style="flex:0 0 auto;min-width:0"><button class="action" type="submit">${esc(translate("+ Ajouter"))}</button></div>
     </div>
   </form>
   <div class="grille-pers">${ps.map(p => {
@@ -1038,54 +1044,54 @@ function renderPersons() {
     return `<a class="panneau carte-pers" href="#/personne/${encodeURIComponent(p.id)}" style="color:inherit;text-decoration:none">
       <div class="nom" data-initiale="${esc((p.nom.trim()[0] || '?').toUpperCase())}">${esc(p.nom)}</div>
       ${p.alias ? `<div class="muted">${esc(p.alias)}</div>` : ''}
-      <div class="muted" style="margin-top:4px">${n} événement(s)</div>
+      <div class="muted" style="margin-top:4px">${esc(translate("{{count}} événement(s)", { count: n }))}</div>
       ${p.note ? `<p class="muted" style="margin:6px 0 0">${esc(p.note.slice(0, 120))}${p.note.length > 120 ? '…' : ''}</p>` : ''}
     </a>`;
-  }).join('') || '<p class="muted">Aucune personne enregistrée.</p>'}</div>`;
+  }).join('') || `<p class="muted">${esc(translate("Aucune personne enregistrée."))}</p>`}</div>`;
 
   document.getElementById('np-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('np-nom').value.trim();
     if (!name) { document.getElementById('np-nom').focus(); return; }
     if (state.journal.persons.some(x => x.nom.toLowerCase() === name.toLowerCase())
-      && !confirm(`Une personne nommée « ${name} » existe déjà. L’ajouter quand même ?`)) return;
+      && !confirm(translate("Une personne nommée « {{name}} » existe déjà. L’ajouter quand même ?", { name }))) return;
     await api('POST', '/api/persons', { nom: name, alias: document.getElementById('np-alias').value.trim(), note: '' });
     await reload();
     renderPersons();
-    toast(`${name} ajouté(e)`);
+    toast(translate("{{name}} ajouté(e)", { name }));
     document.getElementById('np-nom').focus();
   });
 }
 
 function renderPersonSheet(pid) {
   const p = state.journal.persons.find(x => x.id === pid);
-  if (!p) { app.innerHTML = '<p class="muted">Personne introuvable. <a href="#/personnes">Retour à la liste</a></p>'; return; }
+  if (!p) { app.innerHTML = `<p class="muted">${esc(translate("Personne introuvable."))} <a href="#/personnes">${esc(translate("Retour à la liste"))}</a></p>`; return; }
   const evs = () => state.journal.events.filter(e => (e.personnes || []).includes(pid)).sort(byChrono);
   app.innerHTML = `
-  <p style="margin:0 0 8px"><a href="#/personnes" class="muted">← Toutes les personnes</a></p>
+  <p style="margin:0 0 8px"><a href="#/personnes" class="muted">${esc(translate("← Toutes les personnes"))}</a></p>
   <div class="entete-vue"><h2 id="fp-titre">${esc(p.nom)}</h2></div>
   <form class="panneau" id="fp-form" style="max-width:680px" autocomplete="off">
     <div class="ligne">
-      <div><label for="fp-nom">Nom</label><input type="text" id="fp-nom" value="${esc(p.nom)}"></div>
-      <div><label for="fp-alias">Alias</label><input type="text" id="fp-alias" value="${esc(p.alias || '')}"></div>
+      <div><label for="fp-nom">${esc(translate("Nom"))}</label><input type="text" id="fp-nom" value="${esc(p.nom)}"></div>
+      <div><label for="fp-alias">${esc(translate("Alias"))}</label><input type="text" id="fp-alias" value="${esc(p.alias || '')}"></div>
     </div>
-    <label for="fp-note">Note</label><textarea id="fp-note">${esc(p.note || '')}</textarea>
+    <label for="fp-note">${esc(translate("Note"))}</label><textarea id="fp-note">${esc(p.note || '')}</textarea>
     <div class="boutons">
-      <button class="action" type="submit">Enregistrer la fiche</button>
+      <button class="action" type="submit">${esc(translate("Enregistrer la fiche"))}</button>
       <span class="espace" style="flex:1"></span>
-      <button class="action danger petit" type="button" id="fp-suppr">Supprimer la personne</button>
+      <button class="action danger petit" type="button" id="fp-suppr">${esc(translate("Supprimer la personne"))}</button>
     </div>
   </form>
   <div class="entete-vue">
     <h3 id="fp-compte"></h3>
-    <button class="action secondaire petit" id="fp-nouvel">+ Nouvel événement avec ${esc(p.nom)}</button>
+    <button class="action secondaire petit" id="fp-nouvel">${esc(translate("+ Nouvel événement avec {{name}}", { name: p.nom }))}</button>
   </div>
   <div id="fp-events"></div>`;
 
   const updateEvents = () => {
     const list = evs();
-    document.getElementById('fp-compte').textContent = `${list.length} événement(s), ordre chronologique`;
-    document.getElementById('fp-events').innerHTML = list.map(eventCard).join('') || '<p class="muted">Aucun événement pour l’instant.</p>';
+    document.getElementById('fp-compte').textContent = translate("{{count}} événement(s), ordre chronologique", { count: list.length });
+    document.getElementById('fp-events').innerHTML = list.map(eventCard).join('') || `<p class="muted">${esc(translate("Aucun événement pour l’instant."))}</p>`;
   };
   state.refreshView = updateEvents;
   updateEvents();
@@ -1093,26 +1099,26 @@ function renderPersonSheet(pid) {
   document.getElementById('fp-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = document.getElementById('fp-nom').value.trim();
-    if (!name) { toast('Le nom ne peut pas être vide'); return; }
+    if (!name) { toast(translate("Le nom ne peut pas être vide")); return; }
     await api('PUT', '/api/persons/' + pid, {
       nom: name, alias: document.getElementById('fp-alias').value.trim(), note: document.getElementById('fp-note').value,
     });
     await reload();
     document.getElementById('fp-titre').textContent = name;
     updateEvents();
-    toast('Fiche enregistrée');
+    toast(translate("Fiche enregistrée"));
   });
   document.getElementById('fp-nouvel').addEventListener('click', () => openEditor(null, { personnes: [pid] }));
   document.getElementById('fp-suppr').addEventListener('click', async () => {
-    if (!confirm(`Supprimer ${p.nom} ? Ses événements sont conservés.`)) return;
+    if (!confirm(translate("Supprimer {{name}} ? Ses événements sont conservés.", { name: p.nom }))) return;
     await api('DELETE', '/api/persons/' + pid);
     await reload();
     location.hash = '#/personnes';
-    toast(`${p.nom} supprimé(e)`, { label: 'Annuler', fn: async () => {
+    toast(translate("{{name}} supprimé(e)", { name: p.nom }), { label: translate("Annuler"), fn: async () => {
       await api('POST', '/api/persons', p);
       await reload();
       refresh();
-      toast('Personne restaurée');
+      toast(translate("Personne restaurée"));
     } });
   });
 }
@@ -1123,7 +1129,7 @@ function renderPersonSheet(pid) {
 function renderCrossRefs() {
   const evs = state.journal.events;
   const persons = sortedPersons();
-  const tags = [...allTags()].sort((a, b) => a.localeCompare(b, 'fr'));
+  const tags = [...allTags()].sort((a, b) => a.localeCompare(b, getCurrentLanguage()));
 
   // tag x person matrix
   let matrix = '<table class="matrice"><tr><th>tag \\ personne</th>' +
@@ -1131,7 +1137,7 @@ function renderCrossRefs() {
   for (const t of tags) {
     matrix += `<tr><th>${esc(t)}</th>` + persons.map(p => {
       const n = evs.filter(e => (e.tags || []).includes(t) && (e.personnes || []).includes(p.id)).length;
-      return n ? `<td class="cliquable" data-tag="${esc(t)}" data-pers="${p.id}" title="Voir ces ${n} événement(s)">${n}</td>` : '<td class="zero">·</td>';
+      return n ? `<td class="cliquable" data-tag="${esc(t)}" data-pers="${p.id}" title="${esc(translate("Voir ces {{count}} événement(s)", { count: n }))}">${n}</td>` : '<td class="zero">·</td>';
     }).join('') + '</tr>';
   }
   matrix += '</table>';
@@ -1179,22 +1185,22 @@ function renderCrossRefs() {
   }
 
   app.innerHTML = `
-  <div class="entete-vue"><h2>Recoupements</h2><span class="muted">Cliquez sur un chiffre ou une ligne pour voir les événements correspondants.</span></div>
-  <div class="panneau"><h3 style="margin-top:0">Matrice tag × personne (nombre d’événements communs)</h3>
-    ${tags.length && persons.length ? `<div class="defilement-x">${matrix}</div>` : '<p class="muted">Pas assez de données.</p>'}</div>
+  <div class="entete-vue"><h2>Recoupements</h2><span class="muted">${esc(translate("Cliquez sur un chiffre ou une ligne pour voir les événements correspondants."))}</span></div>
+  <div class="panneau"><h3 style="margin-top:0">${esc(translate("Matrice tag × personne (nombre d’événements communs)"))}</h3>
+    ${tags.length && persons.length ? `<div class="defilement-x">${matrix}</div>` : `<p class="muted">${esc(translate("Pas assez de données."))}</p>`}</div>
   <div class="ligne" style="align-items:flex-start">
-    <div class="panneau" style="flex:1"><h3 style="margin-top:0">Co-occurrences fréquentes : personne + émotion</h3>
-      ${topPersonEmotion.length ? '<table class="matrice"><tr><th>personne</th><th>émotion</th><th>nb</th></tr>' +
+    <div class="panneau" style="flex:1"><h3 style="margin-top:0">${esc(translate("Co-occurrences fréquentes : personne + émotion"))}</h3>
+      ${topPersonEmotion.length ? `<table class="matrice"><tr><th>${esc(translate("personne"))}</th><th>${esc(translate("émotion"))}</th><th>${esc(translate("nb"))}</th></tr>` +
         topPersonEmotion.map(x => `<tr class="cliquable" data-pers="${x.p}" data-emo="${esc(x.em)}"><td>${esc(personName(x.p))}</td><td>${esc(x.em)}</td><td>${x.n}</td></tr>`).join('') + '</table>'
-      : '<p class="muted">Aucune co-occurrence répétée (≥ 2).</p>'}</div>
-    <div class="panneau" style="flex:1"><h3 style="margin-top:0">Thèmes récurrents par époque : tag × décennie</h3>
-      ${topTagDecade.length ? '<table class="matrice"><tr><th>tag</th><th>décennie</th><th>nb</th></tr>' +
-        topTagDecade.map(x => `<tr class="cliquable" data-tag="${esc(x.t)}" data-dec="${x.d}"><td>${esc(x.t)}</td><td>années ${esc(x.d)}</td><td>${x.n}</td></tr>`).join('') + '</table>'
-      : '<p class="muted">Aucun thème répété sur plusieurs événements d’une même décennie.</p>'}</div>
+      : `<p class="muted">${esc(translate("Aucune co-occurrence répétée (≥ 2)."))}</p>`}</div>
+    <div class="panneau" style="flex:1"><h3 style="margin-top:0">${esc(translate("Thèmes récurrents par époque : tag × décennie"))}</h3>
+      ${topTagDecade.length ? `<table class="matrice"><tr><th>${esc(translate("tag"))}</th><th>${esc(translate("décennie"))}</th><th>${esc(translate("nb"))}</th></tr>` +
+        topTagDecade.map(x => `<tr class="cliquable" data-tag="${esc(x.t)}" data-dec="${x.d}"><td>${esc(x.t)}</td><td>${esc(translate("années {{decade}}", { decade: x.d }))}</td><td>${x.n}</td></tr>`).join('') + '</table>'
+      : `<p class="muted">${esc(translate("Aucun thème répété sur plusieurs événements d’une même décennie."))}</p>`}</div>
   </div>
-  <div class="panneau"><h3 style="margin-top:0">Grappes d’événements liés</h3>
+  <div class="panneau"><h3 style="margin-top:0">${esc(translate("Grappes d’événements liés"))}</h3>
     ${clusters.length ? clusters.map(c => `<p>${c.map(id => `<a class="lien-ev" data-ev="${id}" tabindex="0">${esc(eventTitle(id))}</a>`).join(' ↔ ')}</p>`).join('')
-    : '<p class="muted">Aucun lien entre événements pour l’instant (section « Pour plus tard » d’un événement).</p>'}</div>`;
+    : `<p class="muted">${esc(translate("Aucun lien entre événements pour l’instant (section « Pour plus tard » d’un événement)."))}</p>`}</div>`;
 
   app.querySelectorAll('.cliquable').forEach(el => el.addEventListener('click', () => {
     const d = el.dataset;
@@ -1220,22 +1226,22 @@ function renderExport() {
   app.innerHTML = `
   <div class="entete-vue"><h2>Export</h2></div>
   <div class="panneau">
-    <h3 style="margin-top:0">Préparer la séance</h3>
-    <p style="margin:0">${results.length} événement(s) sélectionné(s) —
-      ${filterDesc ? `filtres : <b>${esc(filterDesc)}</b>` : 'aucun filtre (tout le journal)'}.
-      <a href="#/recherche">Modifier la sélection</a></p>
+    <h3 style="margin-top:0">${esc(translate("Préparer la séance"))}</h3>
+    <p style="margin:0">${esc(translate("{{count}} événement(s) sélectionné(s) —", { count: results.length }))}
+      ${filterDesc ? `<b>${esc(translate("filtres : {{filters}}", { filters: filterDesc }))}</b>` : translate("aucun filtre (tout le journal)")}.
+      <a href="#/recherche">${esc(translate("Modifier la sélection"))}</a></p>
     <div class="boutons">
-      <button class="action" id="ex-txt">Télécharger le texte de séance (.txt)</button>
-      <button class="action secondaire" id="ex-copier">Copier le texte</button>
-      <button class="action secondaire" id="ex-json-sel">JSON de la sélection (${results.length})</button>
+      <button class="action" id="ex-txt">${esc(translate("Télécharger le texte de séance (.txt)"))}</button>
+      <button class="action secondaire" id="ex-copier">${esc(translate("Copier le texte"))}</button>
+      <button class="action secondaire" id="ex-json-sel">${esc(translate("JSON de la sélection ({{count}})", { count: results.length }))}</button>
     </div>
   </div>
-  <div class="panneau"><h3 style="margin-top:0">Aperçu du texte de séance</h3><pre id="ex-preview" style="white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto;margin:0">${esc(sessionText(results))}</pre></div>
+  <div class="panneau"><h3 style="margin-top:0">${esc(translate("Aperçu du texte de séance"))}</h3><pre id="ex-preview" style="white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto;margin:0">${esc(sessionText(results))}</pre></div>
   <div class="panneau">
-    <h3 style="margin-top:0">Sauvegarde complète</h3>
-    <p class="muted">Le fichier <code>data/journal.json</code> est déjà sur votre disque, lisible et versionnable.
-    Ce bouton en produit une copie téléchargeable identique.</p>
-    <button class="action secondaire" id="ex-json">Télécharger le JSON complet</button>
+    <h3 style="margin-top:0">${esc(translate("Sauvegarde complète"))}</h3>
+    <p class="muted">${translate("Le fichier {{file}} est déjà sur votre disque, lisible et versionnable.", { file: '<code>data/journal.json</code>' })}
+    ${esc(translate("Ce bouton en produit une copie téléchargeable identique."))}</p>
+    <button class="action secondaire" id="ex-json">${esc(translate("Télécharger le JSON complet"))}</button>
   </div>`;
 
   document.getElementById('ex-json').addEventListener('click', () => {
@@ -1250,8 +1256,8 @@ function renderExport() {
     download(new Blob([sessionText(results)], { type: 'text/plain;charset=utf-8' }), 'seance-' + fmtISO(Date.now()) + '.txt');
   });
   document.getElementById('ex-copier').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(sessionText(results)); toast('Texte copié dans le presse-papiers'); }
-    catch { toast('Copie impossible — sélectionnez le texte de l’aperçu'); }
+    try { await navigator.clipboard.writeText(sessionText(results)); toast(translate("Texte copié dans le presse-papiers")); }
+    catch { toast(translate("Copie impossible — sélectionnez le texte de l’aperçu")); }
   });
 }
 
@@ -1265,29 +1271,29 @@ function download(blob, name) {
 
 function sessionText(evs) {
   const lines = [];
-  lines.push('JOURNAL DE VIE — sélection pour la séance du ' + fmtPretty(fmtISO(Date.now())));
-  lines.push('(données personnelles, généré localement — ' + evs.length + ' événement(s))');
+  lines.push(translate("JOURNAL DE VIE — sélection pour la séance du {{date}}", { date: fmtPretty(fmtISO(Date.now())) }));
+  lines.push(translate("(données personnelles, généré localement — {{count}} événement(s))", { count: evs.length }));
   lines.push('');
   const sorted = [...evs].sort(byChrono);
   for (const ev of sorted) {
     const s = evSpan(ev);
-    const dateText = !s.known ? '[date inconnue]'
-      : isPeriod(ev) ? `[${isOngoing(ev) ? 'en cours depuis' : 'période'} ${ev.debut.label || fmtPretty(ev.debut.borneInf)}${isOngoing(ev) ? '' : ' → ' + endText(ev)}]`
-      : `[${ev.debut.precision}] ${ev.debut.label || fmtPretty(ev.debut.valeur || ev.debut.borneInf)}`;
+    const dateText = !s.known ? translate("[date inconnue]")
+      : isPeriod(ev) ? `[${isOngoing(ev) ? translate("en cours depuis") : translate("période")} ${ev.debut.label || fmtPretty(ev.debut.borneInf)}${isOngoing(ev) ? '' : ' → ' + endText(ev)}]`
+      : `[${translate(ev.debut.precision)}] ${ev.debut.label || fmtPretty(ev.debut.valeur || ev.debut.borneInf)}`;
     lines.push('• ' + ev.titre + '  ' + dateText);
-    if (ev.lieu) lines.push('  lieu : ' + ev.lieu);
-    if (ev.contexte) lines.push('  contexte : ' + ev.contexte);
-    if ((ev.personnes || []).length) lines.push('  personnes : ' + ev.personnes.map(personName).join(', '));
-    if ((ev.emotions || []).length) lines.push('  émotions : ' + ev.emotions.map(e => e.nom + ' (' + e.intensite + '/10)').join(', '));
-    if ((ev.tags || []).length) lines.push('  tags : ' + ev.tags.join(', '));
+    if (ev.lieu) lines.push(translate("  lieu : ") + ev.lieu);
+    if (ev.contexte) lines.push(translate("  contexte : ") + ev.contexte);
+    if ((ev.personnes || []).length) lines.push(translate("  personnes : ") + ev.personnes.map(personName).join(', '));
+    if ((ev.emotions || []).length) lines.push(translate("  émotions : ") + ev.emotions.map(e => e.nom + ' (' + e.intensite + '/10)').join(', '));
+    if ((ev.tags || []).length) lines.push(translate("  tags : ") + ev.tags.join(', '));
     if (ev.description) lines.push('  ' + ev.description.replace(/\n/g, '\n  '));
     if (ev.tcc) {
-      if (ev.tcc.pensee) lines.push(`  PENSÉE AUTOMATIQUE (${ev.tcc.croyance} %) : ${ev.tcc.pensee}`);
-      if ((ev.tcc.pieges || []).length) lines.push('  pièges : ' + ev.tcc.pieges.map(k => TRAP_LABELS[k] || k).join(', '));
-      if (ev.tcc.alternative) lines.push(`  PENSÉE ALTERNATIVE : ${ev.tcc.alternative} (croyance de départ ramenée à ${ev.tcc.croyanceApres} %, émotion ${ev.tcc.emotionApres}/10)`);
+      if (ev.tcc.pensee) lines.push(translate("  PENSÉE AUTOMATIQUE ({{belief}} %) : {{thought}}", { belief: ev.tcc.croyance, thought: ev.tcc.pensee }));
+      if ((ev.tcc.pieges || []).length) lines.push(translate("  pièges : ") + ev.tcc.pieges.map(k => TRAP_LABELS[k] || k).join(', '));
+      if (ev.tcc.alternative) lines.push(translate("  PENSÉE ALTERNATIVE : {{thought}} (croyance de départ ramenée à {{belief}} %, émotion {{intensity}}/10)", { thought: ev.tcc.alternative, belief: ev.tcc.croyanceApres, intensity: ev.tcc.emotionApres }));
     }
-    if (ev.hypothese) lines.push('  HYPOTHÈSE : ' + ev.hypothese);
-    if ((ev.liens || []).length) lines.push('  liens : ' + ev.liens.map(l => eventTitle(l.cible) + (l.type ? ' (' + l.type + ')' : '')).join(' ; '));
+    if (ev.hypothese) lines.push(translate("  HYPOTHÈSE : ") + ev.hypothese);
+    if ((ev.liens || []).length) lines.push(translate("  liens : ") + ev.liens.map(l => eventTitle(l.cible) + (l.type ? ' (' + l.type + ')' : '')).join(' ; '));
     lines.push('');
   }
   return lines.join('\n');
@@ -1295,6 +1301,7 @@ function sessionText(evs) {
 
 // ---------- startup ----------
 async function start() {
+  startI18n();
   // phone: passphrase requested before any reading (encrypted local copy)
   if (typeof offline !== 'undefined' && offline.active) await olUnlock();
   try {
@@ -1302,7 +1309,7 @@ async function start() {
     document.body.classList.toggle('distant', !state.context.local);
     await reload();
   } catch (err) {
-    app.innerHTML = `<div class="panneau"><b>Impossible de lire le journal.</b><p class="muted">Le serveur local est-il lancé (<code>node server.js</code>) ? Détail : ${esc(err.message)}</p></div>`;
+    app.innerHTML = `<div class="panneau"><b>${esc(translate("Impossible de lire le journal."))}</b><p class="muted">${translate("Le serveur local est-il lancé ({{command}}) ? Détail : {{detail}}", { command: '<code>node server.js</code>', detail: esc(err.message) })}</p></div>`;
     return;
   }
   route();
@@ -1334,7 +1341,7 @@ function moodChart(days = 30, since = null) {
     const hh = (h.note / 10) * (H - 4);
     bars += `<rect x="${i * bw + bw * .15}" y="${H - hh}" width="${bw * .7}" height="${hh}" rx="${Math.min(3, bw * .3)}" fill="${moodColor(h.note)}"><title>${fmtPretty(d)} : ${h.note}/10${h.mot ? ' — ' + esc(h.mot) : ''}</title></rect>`;
   }
-  return { svg: `<svg class="graphe-humeur" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Humeur des derniers jours">${bars}</svg>`, average: count ? (total / count) : null, count };
+  return { svg: `<svg class="graphe-humeur" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(translate("Humeur des derniers jours"))}">${bars}</svg>`, average: count ? (total / count) : null, count };
 }
 
 function renderMood() {
@@ -1343,14 +1350,14 @@ function renderMood() {
   const h = state.journal.humeurs.find(x => x.date === today());
   const chart = moodChart(30);
   el.innerHTML = `
-    <h3 class="titre-carte">Comment ça va aujourd’hui ?</h3>
-    <div class="echelle-humeur" role="radiogroup" aria-label="Humeur de 1 à 10">
+    <h3 class="titre-carte">${esc(translate("Comment ça va aujourd’hui ?"))}</h3>
+    <div class="echelle-humeur" role="radiogroup" aria-label="${esc(translate("Humeur de 1 à 10"))}">
       ${Array.from({ length: 10 }, (_, i) => i + 1).map(n => `<button type="button" role="radio" aria-checked="${h?.note === n}" class="${h?.note === n ? 'choisi' : ''}" style="--c:${moodColor(n)}" data-n="${n}">${n}</button>`).join('')}
     </div>
-    <div class="legende-echelle"><span>très mal</span><span>très bien</span></div>
-    <input type="text" id="humeur-mot" placeholder="Un mot sur la journée ? (facultatif)" value="${esc(h?.mot || '')}" ${h ? '' : 'hidden'}>
-    <div class="entete-vue" style="margin-top:14px"><span class="muted">30 derniers jours</span>
-      <span class="muted">${chart.average ? 'moyenne ' + chart.average.toFixed(1) + '/10' : ''}</span></div>
+    <div class="legende-echelle"><span>${esc(translate("très mal"))}</span><span>${esc(translate("très bien"))}</span></div>
+    <input type="text" id="humeur-mot" placeholder="${esc(translate("Un mot sur la journée ? (facultatif)"))}" value="${esc(h?.mot || '')}" ${h ? '' : 'hidden'}>
+    <div class="entete-vue" style="margin-top:14px"><span class="muted">${esc(translate("30 derniers jours"))}</span>
+      <span class="muted">${chart.average ? esc(translate("moyenne {{average}}/10", { average: chart.average.toFixed(1) })) : ''}</span></div>
     ${chart.svg}`;
   const save = async (note, mot) => {
     const current = state.journal.humeurs.find(x => x.date === today());
@@ -1375,11 +1382,11 @@ function renderIdea() {
   if (!qs.length) { el.hidden = true; return; }
   if (ideaIndex === null || ideaIndex >= qs.length) ideaIndex = Math.floor(Math.random() * qs.length);
   el.innerHTML = `
-    <h3 class="titre-carte">Besoin d’une idée ?</h3>
+    <h3 class="titre-carte">${esc(translate("Besoin d’une idée ?"))}</h3>
     <p class="question-idee">${esc(qs[ideaIndex])}</p>
     <div class="boutons" style="margin-top:10px">
-      <button class="action petit" id="idee-ecrire">Écrire là-dessus</button>
-      <button class="action secondaire petit" id="idee-autre">Une autre</button>
+      <button class="action petit" id="idee-ecrire">${esc(translate("Écrire là-dessus"))}</button>
+      <button class="action secondaire petit" id="idee-autre">${esc(translate("Une autre"))}</button>
     </div>`;
   el.querySelector('#idee-autre').addEventListener('click', () => {
     let n = ideaIndex;

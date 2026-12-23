@@ -11,9 +11,9 @@
    a versioned protocol with separately-cached files: do not rename. */
 'use strict';
 
-const CACHE = 'me-interface-v2';
+const CACHE = 'me-interface-v3';
 const INTERFACE = [
-  '/', '/style.css', '/app.js', '/frise.js', '/seances.js', '/reglages.js', '/horsligne.js',
+  '/', '/style.css', '/i18n.js', '/app.js', '/frise.js', '/seances.js', '/reglages.js', '/horsligne.js',
   '/manifest.webmanifest', '/icone.svg', '/icone-192.png', '/icone-512.png',
 ];
 const NETWORK_TIMEOUT = 4000; // beyond this, we consider the PC unreachable
