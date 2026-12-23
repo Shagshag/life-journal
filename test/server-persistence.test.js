@@ -103,6 +103,17 @@ function syntheticJournal(title) {
   };
 }
 
+function workflowJournal() {
+  const event = (id, rank) => ({
+    id, titre: 'Synthetic ' + id, aAborder: true, aAborderOrdre: rank,
+    aAborderDepuis: '2026-01-01T00:00:00.000Z', modifieLe: '2026-01-01T00:00:00.00' + rank + 'Z',
+  });
+  return {
+    version: 2, persons: [], events: [event('ev-a', 0), event('ev-b', 1), event('ev-c', 2)],
+    seances: [], chapitres: [], humeurs: [], reglages: { prochaineSeance: '' },
+  };
+}
+
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -330,5 +341,126 @@ test('malformed paths and attachment failures do not crash the server', { timeou
     await delay(150);
     assert.equal((await request(port, '/api/contexte')).status, 200);
     assertNoTempFiles(dataDir);
+  });
+});
+
+test('agenda reorder is atomic and rejects stale revisions or membership changes', { timeout: 30000 }, async () => {
+  await withServer(async ({ port, dataDir }) => {
+    const initial = (await request(port, '/api/journal')).json;
+    const initialBackupCount = (await request(port, '/api/sauvegardes')).json.length;
+    const bases = Object.fromEntries(initial.events.map((event) => [event.id, event.modifieLe]));
+    const ids = ['ev-c', 'ev-a', 'ev-b'];
+
+    const stale = await request(port, '/api/agenda/reorder', {
+      method: 'POST', body: { ids, bases: { ...bases, 'ev-a': 'stale-revision' } },
+    });
+    assert.equal(stale.status, 409);
+    assert.deepEqual((await request(port, '/api/journal')).json, initial);
+    assert.equal((await request(port, '/api/sauvegardes')).json.length, initialBackupCount);
+
+    const malformed = await request(port, '/api/agenda/reorder', {
+      method: 'POST', body: { ids },
+    });
+    assert.equal(malformed.status, 400);
+    assert.equal(malformed.json.error, 'requête invalide');
+    assert.deepEqual((await request(port, '/api/journal')).json, initial);
+
+    const reordered = await request(port, '/api/agenda/reorder', {
+      method: 'POST', body: { ids, bases },
+    });
+    assert.equal(reordered.status, 200, reordered.text);
+    const after = (await request(port, '/api/journal')).json;
+    assert.deepEqual(after.events.slice().sort((a, b) => a.aAborderOrdre - b.aAborderOrdre).map((event) => event.id), ids);
+    assert.equal(after.events.find((event) => event.id === 'ev-a').titre, 'Synthetic ev-a');
+    assert.equal((await request(port, '/api/sauvegardes')).json.length, initialBackupCount);
+    assertNoTempFiles(dataDir);
+
+    const replay = await request(port, '/api/agenda/reorder', {
+      method: 'POST', body: { ids, bases },
+    });
+    assert.equal(replay.status, 200);
+    assert.deepEqual((await request(port, '/api/journal')).json, after);
+    assert.equal((await request(port, '/api/sauvegardes')).json.length, initialBackupCount);
+
+    const added = await request(port, '/api/events', {
+      method: 'POST', body: { id: 'ev-d', titre: 'Synthetic ev-d', aAborder: true, aAborderOrdre: 3 },
+    });
+    assert.equal(added.status, 201);
+    const beforeConflict = (await request(port, '/api/journal')).json;
+    const currentBases = Object.fromEntries(beforeConflict.events.filter((event) => event.id !== 'ev-d').map((event) => [event.id, event.modifieLe]));
+    const membershipConflict = await request(port, '/api/agenda/reorder', {
+      method: 'POST', body: { ids, bases: currentBases },
+    });
+    assert.equal(membershipConflict.status, 409);
+    assert.deepEqual(membershipConflict.json.agenda.sort(), ['ev-a', 'ev-b', 'ev-c', 'ev-d']);
+    assert.deepEqual((await request(port, '/api/journal')).json, beforeConflict);
+  }, async (dataDir) => {
+    fs.writeFileSync(path.join(dataDir, 'journal.json'), JSON.stringify(workflowJournal()));
+  });
+});
+
+test('session report creation is atomic, revision-checked, and idempotent', { timeout: 30000 }, async () => {
+  await withServer(async ({ port, dataDir }) => {
+    const initial = (await request(port, '/api/journal')).json;
+    const initialBackupCount = (await request(port, '/api/sauvegardes')).json.length;
+    const bases = Object.fromEntries(initial.events.map((event) => [event.id, event.modifieLe]));
+    const report = {
+      id: 'sea-synthetic-report', date: '2026-01-15', notes: 'Synthetic notes',
+      compris: 'Synthetic understanding', pistes: 'Synthetic next steps', humeurApres: 7,
+      evenements: ['ev-a'], prochaineSeance: '2026-02-01', baseProchaineSeance: '',
+      bases: { 'ev-a': bases['ev-a'] },
+    };
+
+    const stale = await request(port, '/api/session-reports', {
+      method: 'POST', body: { ...report, id: 'sea-stale', bases: { 'ev-a': 'stale-revision' } },
+    });
+    assert.equal(stale.status, 409);
+    assert.deepEqual((await request(port, '/api/journal')).json, initial);
+    assert.equal((await request(port, '/api/sauvegardes')).json.length, initialBackupCount);
+
+    const invalidNext = await request(port, '/api/session-reports', {
+      method: 'POST', body: { ...report, id: 'sea-invalid-next', prochaineSeance: 'not-a-date' },
+    });
+    assert.equal(invalidNext.status, 400);
+    assert.equal(invalidNext.json.error, 'requête invalide');
+    assert.deepEqual((await request(port, '/api/journal')).json, initial);
+
+    const created = await request(port, '/api/session-reports', { method: 'POST', body: report });
+    assert.equal(created.status, 201, created.text);
+    assert.equal(created.json.session.id, report.id);
+    const after = (await request(port, '/api/journal')).json;
+    assert.equal(after.seances.length, 1);
+    assert.deepEqual(after.seances[0].evenements, ['ev-a']);
+    assert.equal(after.events.find((event) => event.id === 'ev-a').aAborder, false);
+    assert.equal(after.events.find((event) => event.id === 'ev-a').aAborderOrdre, null);
+    assert.equal(after.events.find((event) => event.id === 'ev-b').aAborder, true);
+    assert.equal(after.reglages.prochaineSeance, '2026-02-01');
+    const backupCount = (await request(port, '/api/sauvegardes')).json.length;
+    assert.equal(backupCount, initialBackupCount);
+
+    const replay = await request(port, '/api/session-reports', { method: 'POST', body: report });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.json.session.id, report.id);
+    assert.deepEqual((await request(port, '/api/journal')).json, after);
+    assert.equal((await request(port, '/api/sauvegardes')).json.length, backupCount);
+
+    const nextConflict = await request(port, '/api/session-reports', {
+      method: 'POST', body: { ...report, id: 'sea-next-conflict' },
+    });
+    assert.equal(nextConflict.status, 409);
+    assert.equal(nextConflict.json.prochaineSeance, '2026-02-01');
+    assert.deepEqual((await request(port, '/api/journal')).json, after);
+
+    const missing = await request(port, '/api/session-reports', {
+      method: 'POST', body: {
+        ...report, id: 'sea-missing', evenements: ['ev-missing'],
+        baseProchaineSeance: '2026-02-01', bases: { 'ev-missing': '-' },
+      },
+    });
+    assert.equal(missing.status, 404);
+    assert.deepEqual((await request(port, '/api/journal')).json, after);
+    assertNoTempFiles(dataDir);
+  }, async (dataDir) => {
+    fs.writeFileSync(path.join(dataDir, 'journal.json'), JSON.stringify(workflowJournal()));
   });
 });

@@ -37,7 +37,7 @@ const MIN_PASSPHRASE_LEN = 8;
 // boundaries (existing phones): do not rename.
 const STORAGE_KEYS = { journal: 'me.hl.journal', file: 'me.hl.file', conflits: 'me.hl.conflits', contexte: 'me.hl.contexte' };
 const COLLECTION_RE = /^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/;
-const ID_PREFIXES = { events: 'ev', persons: 'pers', seances: 'sea', chapitres: 'chap', humeurs: 'hum' };
+const WORKFLOW_PATHS = new Set(['/api/agenda/reorder', '/api/session-reports']);
 const TYPE_LABELS = { events: translate('Événement'), persons: translate('Personne'), seances: translate('Séance'), chapitres: translate('Chapitre'), humeurs: translate('Humeur') };
 
 class OfflineError extends Error {}
@@ -127,10 +127,7 @@ function olWipeAll() {
 function olQueue() { return olRead(STORAGE_KEYS.file, []); }
 function olConflicts() { return olRead(STORAGE_KEYS.conflits, []); }
 
-function olNewId(coll) {
-  const o = new Uint8Array(6); crypto.getRandomValues(o);
-  return ID_PREFIXES[coll] + '-' + [...o].map(b => b.toString(16).padStart(2, '0')).join('');
-}
+function olNewId(coll) { return newEntityId(coll); }
 
 // ---------- network ----------
 // Opens a session with the PC using the token derived from the passphrase.
@@ -183,7 +180,7 @@ function olMarkOnline(online) {
 
 // ---------- entry point called by api() ----------
 function olStorable(method, path) {
-  return method !== 'GET' && (COLLECTION_RE.test(path) || (path === '/api/reglages' && method === 'PUT'));
+  return method !== 'GET' && (COLLECTION_RE.test(path) || WORKFLOW_PATHS.has(path) || (path === '/api/reglages' && method === 'PUT'));
 }
 
 async function apiOffline(method, path, body) {
@@ -212,6 +209,7 @@ async function apiOffline(method, path, body) {
   // NOTE: queued ops are persisted in localStorage (me.hl.file); their keys
   // (n, method, path, body, base) are a compatibility boundary.
   const [, coll, id] = path.match(COLLECTION_RE) || [];
+  if (method === 'POST' && path === '/api/session-reports' && body && !body.id) body = { ...body, id: olNewId('seances') };
   if (method === 'POST' && coll && !id && body && !body.id) body = { ...body, id: olNewId(coll) };
   const j = olRead(STORAGE_KEYS.journal, null) || structuredClone(state.journal);
   const op = { n: Date.now() + '-' + Math.random().toString(36).slice(2, 8), method, path, body };
@@ -233,8 +231,65 @@ async function apiOffline(method, path, body) {
   return localResult;
 }
 
-// same logic as the server (server.js, generic CRUD and settings)
+function olWorkflowError(message, current, status = 409) {
+  const error = new Error(translate(message));
+  error.status = status;
+  error.current = current;
+  return error;
+}
+
+function olWorkflowEntities(j, coll, ids, bases) {
+  const list = j[coll] || [];
+  return ids.map((id) => {
+    const entity = list.find((item) => item.id === id);
+    if (!entity) throw olWorkflowError('élément introuvable', null, 404);
+    if (bases?.[id] !== (entity.modifieLe || '-')) throw olWorkflowError('modifié ailleurs entre-temps', entity);
+    return entity;
+  });
+}
+
+function olApplyReorder(j, body) {
+  const ids = body.ids || [];
+  const currentIds = (j.events || []).filter((event) => event.aAborder).map((event) => event.id);
+  const requested = new Set(ids);
+  if (currentIds.length !== ids.length || currentIds.some((id) => !requested.has(id))) {
+    throw olWorkflowError('modifié ailleurs entre-temps', null);
+  }
+  const events = olWorkflowEntities(j, 'events', ids, body.bases);
+  events.forEach((event, index) => { event.aAborderOrdre = index; });
+  // Local revisions stay unchanged until the server accepts the operation.
+  return { ok: true, events };
+}
+
+function olApplySessionReport(j, body) {
+  j.seances = j.seances || [];
+  const existing = body.id && j.seances.find((session) => session.id === body.id);
+  if (existing) return { session: existing, events: [], prochaineSeance: j.reglages.prochaineSeance || '' };
+  if ((j.reglages?.prochaineSeance || '') !== body.baseProchaineSeance) {
+    throw olWorkflowError('modifié ailleurs entre-temps', null);
+  }
+  const ids = body.evenements || [];
+  const events = olWorkflowEntities(j, 'events', ids, body.bases);
+  const session = {
+    id: body.id || olNewId('seances'), date: body.date, notes: body.notes,
+    compris: body.compris, pistes: body.pistes, humeurApres: body.humeurApres,
+    evenements: [...ids],
+  };
+  j.seances.push(session);
+  for (const event of events) {
+    if (!event.aAborder) continue;
+    event.aAborder = false;
+    event.aAborderOrdre = null;
+  }
+  j.reglages = j.reglages || {};
+  j.reglages.prochaineSeance = body.prochaineSeance || '';
+  return { session, events, prochaineSeance: j.reglages.prochaineSeance };
+}
+
+// same logic as the server (server.js, generic CRUD, workflows and settings)
 function olApply(j, op) {
+  if (op.path === '/api/agenda/reorder') return olApplyReorder(j, op.body);
+  if (op.path === '/api/session-reports') return olApplySessionReport(j, op.body);
   if (op.path === '/api/reglages') {
     const body = structuredClone(op.body || {});
     delete body.acces;
@@ -298,7 +353,11 @@ async function olLoadJournal() {
 }
 
 // ---------- queue sending ----------
-const opKey = (op) => { const m = op.path.match(COLLECTION_RE); return m && m[2] ? m[1] + '/' + m[2] : null; };
+const opKey = (op) => {
+  if (WORKFLOW_PATHS.has(op.path)) return 'workflow/' + op.n;
+  const m = op.path.match(COLLECTION_RE);
+  return m && m[2] ? m[1] + '/' + m[2] : null;
+};
 function canonical(o) {
   if (Array.isArray(o)) return '[' + o.map(canonical).join(',') + ']';
   if (o && typeof o === 'object') return '{' + Object.keys(o).filter(k => k !== 'modifieLe' && o[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canonical(o[k])).join(',') + '}';
@@ -312,6 +371,8 @@ function olSend() {
 
 async function olSendQueue() {
   let sent = 0;
+  // A combined change stays atomic while its conflict awaits a choice.
+  if (olConflicts().some((conflict) => String(conflict.cle).startsWith('workflow/'))) { olUpdateIndicator(); return 0; }
   for (;;) {
     const op = olQueue()[0];
     if (!op) break;
@@ -336,16 +397,31 @@ async function olSendQueue() {
       olSucceeded(op, r.ok ? data : { ok: true });
     } else if (r.status === 409 && op.method === 'PUT' && canonical(data.actuel) === canonical({ ...op.body, id: data.actuel?.id })) {
       olSucceeded(op, data.actuel);   // replayed send: the modification had already gone through
-    } else if (r.status === 409 || (r.status === 404 && op.method === 'PUT')) {
+    } else if (r.status === 409 || (r.status === 404 && (op.method === 'PUT' || WORKFLOW_PATHS.has(op.path)))) {
       olAddConflict(op, r.status === 409 ? data.actuel : null);
       olDequeue(op);
+      if (WORKFLOW_PATHS.has(op.path)) break;
       continue;
     } else if (r.status >= 500) {
       break;   // we will retry later
     } else {
-      toast(translate('Une modification n’a pas pu être enregistrée : {{error}}', { error: data.error || r.status }));
+      const error = new Error(translate(data.error || r.statusText));
+      error.status = r.status;
+      error.current = data.actuel;
+      let current;
+      try { current = await olCurrentJournal(); }
+      catch (fetchError) {
+        if (fetchError instanceof OfflineError) {
+          olMarkOnline(false);
+          throw new OfflineError(translate('Indisponible hors ligne : le PC ne répond pas.'));
+        }
+        throw fetchError;
+      }
+      // A permanent rejection is not a resolvable revision conflict. Drop only
+      // this operation, restore the PC snapshot, and tell the caller it failed.
       olDequeue(op);
-      continue;
+      await olWrite(STORAGE_KEYS.journal, current);
+      throw error;
     }
     sent++;
   }
@@ -359,24 +435,66 @@ function olDequeue(op) {
   return true;
 }
 
+function olOperationAffects(op, coll, id) {
+  const match = op.path.match(COLLECTION_RE);
+  if (match && match[1] === coll) {
+    if (match[2]) return match[2] === id;
+    if (op.method === 'POST' && op.body?.id === id) return true;
+  }
+  if (op.path === '/api/agenda/reorder') return coll === 'events' && (op.body.ids || []).includes(id);
+  if (op.path === '/api/session-reports') {
+    return (coll === 'events' && (op.body.evenements || []).includes(id))
+      || (coll === 'seances' && op.body.id === id);
+  }
+  return false;
+}
+
+function olMergeServerEntity(j, queue, coll, entity) {
+  if (!entity?.id || !entity.modifieLe) return;
+  const list = j[coll] || (j[coll] = []);
+  const index = list.findIndex((item) => item.id === entity.id);
+  const pending = queue.some((op) => olOperationAffects(op, coll, entity.id));
+  if (index === -1) { if (!pending) list.push(structuredClone(entity)); }
+  else if (pending) list[index].modifieLe = entity.modifieLe;
+  else list[index] = structuredClone(entity);
+  for (const op of queue) {
+    if (op.base !== undefined && opKey(op) === coll + '/' + entity.id) op.base = entity.modifieLe;
+    if (op.body?.bases && Object.prototype.hasOwnProperty.call(op.body.bases, entity.id)) {
+      op.body.bases[entity.id] = entity.modifieLe;
+    }
+  }
+}
+
+function olWorkflowSucceeded(op, result) {
+  const j = olRead(STORAGE_KEYS.journal, null);
+  if (!j || !result) return;
+  const queue = olQueue();
+  if (op.path === '/api/session-reports') olMergeServerEntity(j, queue, 'seances', result.session);
+  for (const event of result.events || []) olMergeServerEntity(j, queue, 'events', event);
+  if (op.path === '/api/session-reports') {
+    const settingsPending = queue.some((pending) => pending.path === '/api/session-reports'
+      || (pending.path === '/api/reglages' && pending.body && 'prochaineSeance' in pending.body));
+    if (!settingsPending) {
+      j.reglages = j.reglages || {};
+      j.reglages.prochaineSeance = result.prochaineSeance || '';
+    }
+  }
+  olWrite(STORAGE_KEYS.journal, j);
+  olWrite(STORAGE_KEYS.file, queue);
+}
+
 function olSucceeded(op, result) {
   offline.results.set(op.n, result);
   olDequeue(op);
-  // the local copy takes the server's version (with its modification date)
-  const m = op.path.match(COLLECTION_RE);
-  const j = olRead(STORAGE_KEYS.journal, null);
-  if (m && j && result && result.id && result.modifieLe) {
-    const list = j[m[1]] || [];
-    const i = list.findIndex(x => x.id === result.id);
-    if (i !== -1 && !olQueue().some(o => opKey(o) === m[1] + '/' + result.id)) list[i] = result;
-    else if (i !== -1) list[i].modifieLe = result.modifieLe;
-    olWrite(STORAGE_KEYS.journal, j);
-  }
-  // subsequent modifications of the same element start from the new version
-  const key = opKey(op);
-  if (key && result && result.modifieLe) {
+  if (WORKFLOW_PATHS.has(op.path)) { olWorkflowSucceeded(op, result); return; }
+  // The local copy takes the server's version and later operations receive
+  // its revision. Missing entities are reinserted after a PC-snapshot restore.
+  const match = op.path.match(COLLECTION_RE);
+  const journal = olRead(STORAGE_KEYS.journal, null);
+  if (match && journal && result?.id && result.modifieLe) {
     const queue = olQueue();
-    for (const o of queue) if (opKey(o) === key && o.base !== undefined) o.base = result.modifieLe;
+    olMergeServerEntity(journal, queue, match[1], result);
+    olWrite(STORAGE_KEYS.journal, journal);
     olWrite(STORAGE_KEYS.file, queue);
   }
 }
@@ -385,7 +503,14 @@ function olSucceeded(op, result) {
 async function olSync() {
   if (!offline.active || !offline.mem) return;
   const wasOffline = !offline.online;
-  const sent = await olSend().catch(() => 0);
+  let sent;
+  try { sent = await olSend(); }
+  catch (error) {
+    if (error instanceof OfflineError) olMarkOnline(false);
+    else toast(translate('Une modification n’a pas pu être enregistrée : {{error}}', { error: error.message }));
+    olUpdateIndicator();
+    return;
+  }
   if (sent || wasOffline) {
     try { await reload(); } catch { return; }
     if (offline.online) {
@@ -500,6 +625,15 @@ function olShowConflicts() {
   dlg.innerHTML = `<div class="hl-tete"><h2>${esc(translate('Modifications à vérifier'))}</h2><button type="button" class="bouton-icone" data-fermer aria-label="${esc(translate('Fermer'))}">✕</button></div>
     <p class="muted">${esc(translate('Ces éléments ont été modifiés sur ce téléphone pendant que le PC était injoignable, et aussi sur le PC entre-temps. Choisissez la version à garder.'))}</p>
     ${list.map(c => {
+      if (String(c.cle).startsWith('workflow/')) {
+        const label = c.op.path === '/api/agenda/reorder' ? translate('Ordre du jour') : translate('Compte rendu de séance');
+        return `<section class="hl-conflit"><h3>${esc(label)}</h3>
+          <p>${esc(translate('Cette modification groupée est en conflit avec une version plus récente sur le PC. Les écritures suivantes attendent ce choix.'))}</p>
+          <div class="hl-choix">
+            <button type="button" data-cle="${esc(c.cle)}" data-choix="telephone">${esc(translate('Garder celle du téléphone'))}</button>
+            <button type="button" data-cle="${esc(c.cle)}" data-choix="pc">${esc(translate('Garder celle du PC'))}</button>
+          </div></section>`;
+      }
       const [coll] = c.cle.split('/');
       const phone = c.op.method === 'DELETE' ? null : c.op.body;
       const pc = c.actuel;
@@ -520,21 +654,83 @@ function olShowConflicts() {
   if (!dlg.open) dlg.showModal();
 }
 
+async function olCurrentJournal() {
+  const response = await olFetch('GET', '/api/journal');
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(translate(payload.error || response.statusText));
+  }
+  olMarkOnline(true);
+  return response.json();
+}
+
+function olRebaseWorkflow(op, current) {
+  const byId = new Map((current.events || []).map((event) => [event.id, event]));
+  if (op.path === '/api/agenda/reorder') {
+    const currentIds = (current.events || []).filter((event) => event.aAborder).map((event) => event.id);
+    const currentSet = new Set(currentIds);
+    if (op.body.ids.some((id) => !currentSet.has(id))) throw olWorkflowError('modifié ailleurs entre-temps', null);
+    const requested = new Set(op.body.ids);
+    op.body.ids = [...op.body.ids, ...currentIds.filter((id) => !requested.has(id))];
+  } else {
+    op.body.baseProchaineSeance = current.reglages?.prochaineSeance || '';
+  }
+  const ids = op.path === '/api/agenda/reorder' ? op.body.ids : op.body.evenements;
+  if (ids.some((id) => !byId.has(id))) throw olWorkflowError('modifié ailleurs entre-temps', null);
+  op.body.bases = Object.fromEntries(ids.map((id) => [id, byId.get(id).modifieLe || '-']));
+  return op;
+}
+
 async function olResolve(key, choice) {
   const list = olConflicts();
-  const c = list.find(x => x.cle === key);
-  olWrite(STORAGE_KEYS.conflits, list.filter(x => x.cle !== key));
-  if (c && choice === 'telephone') {
-    const [coll, id] = key.split('/');
-    const base = c.actuel ? (c.actuel.modifieLe || '-') : undefined;
-    let op;
-    if (c.op.method === 'DELETE') op = c.actuel ? { method: 'DELETE', path: c.op.path, base } : null;
-    else if (c.actuel) op = { method: 'PUT', path: c.op.path, body: c.op.body, base };
-    else op = { method: 'POST', path: '/api/' + coll, body: { ...c.op.body, id } };  // deleted on the PC: we recreate it
-    if (op) {
-      op.n = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-      const queue = olQueue(); queue.push(op); olWrite(STORAGE_KEYS.file, queue);
+  const conflict = list.find((item) => item.cle === key);
+  if (!conflict) return;
+  const workflow = key.startsWith('workflow/');
+  try {
+    if (workflow) {
+      const current = await olCurrentJournal();
+      if (choice === 'telephone') {
+        const op = olRebaseWorkflow(structuredClone(conflict.op), current);
+        op.n = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const queue = olQueue(); queue.unshift(op); olWrite(STORAGE_KEYS.file, queue);
+      } else {
+        // Restore the PC snapshot. Later operations keep their original bases,
+        // so revision checks must conflict rather than overwrite newer PC fields.
+        olWrite(STORAGE_KEYS.journal, structuredClone(current));
+      }
+    } else if (choice === 'telephone') {
+      const [coll, id] = key.split('/');
+      const base = conflict.actuel ? (conflict.actuel.modifieLe || '-') : undefined;
+      let op;
+      if (conflict.op.method === 'DELETE') op = conflict.actuel ? { method: 'DELETE', path: conflict.op.path, base } : null;
+      else if (conflict.actuel) op = { method: 'PUT', path: conflict.op.path, body: conflict.op.body, base };
+      else op = { method: 'POST', path: '/api/' + coll, body: { ...conflict.op.body, id } };  // deleted on the PC: we recreate it
+      if (op) {
+        op.n = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const queue = olQueue(); queue.push(op); olWrite(STORAGE_KEYS.file, queue);
+      }
+    } else {
+      // Choosing the PC version also updates the encrypted local copy.
+      const [coll, id] = key.split('/');
+      const journal = olRead(STORAGE_KEYS.journal, null);
+      if (journal) {
+        const items = journal[coll] || [];
+        const index = items.findIndex((item) => item.id === id);
+        if (conflict.actuel) {
+          if (index === -1) items.push(structuredClone(conflict.actuel));
+          else items[index] = structuredClone(conflict.actuel);
+        } else if (index !== -1) items.splice(index, 1);
+        journal[coll] = items;
+        olWrite(STORAGE_KEYS.journal, journal);
+      }
     }
+    olWrite(STORAGE_KEYS.conflits, list.filter((item) => item.cle !== key));
+  } catch (error) {
+    if (error instanceof OfflineError) olMarkOnline(false);
+    toast(translate('Erreur : {{error}}', { error: error.message }));
+    olShowConflicts();
+    olUpdateIndicator();
+    return;
   }
   await olSend().catch(() => 0);
   try { await reload(); if (drawerEl.hidden) refresh(); } catch { /* offline */ }

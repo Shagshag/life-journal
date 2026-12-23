@@ -328,6 +328,8 @@ const EN_MESSAGES = Object.freeze(
   "route inconnue": "unknown route",
   "URL invalide": "Invalid URL",
   "identifiant invalide": "invalid ID",
+  "requête invalide": "invalid request",
+  "Cette modification groupée est en conflit avec une version plus récente sur le PC. Les écritures suivantes attendent ce choix.": "This combined change conflicts with a newer version on the PC. Later writes wait for your choice.",
   "journal verrouillé : phrase secrète requise": "journal locked: passphrase required",
   "Ollama n’a pas répondu en 3 minutes : le modèle est trop lourd pour ce PC, essayez-en un plus petit (voir Réglages).": "Ollama did not respond within 3 minutes: the model is too large for this PC; try a smaller one (see Settings).",
   "L’IA a refusé de traiter ce texte.": "AI refused to process this text.",

@@ -22,6 +22,15 @@ function describeDate(iso) {
   return `${fmtPretty(iso)} (${rel})`;
 }
 async function saveEvent(ev) { await api('PUT', '/api/events/' + ev.id, ev); }
+function revisionMap(items) {
+  return Object.fromEntries(items.map((item) => [item.id, item.modifieLe || '-']));
+}
+function reorderPayload(items) {
+  return { ids: items.map((item) => item.id), bases: revisionMap(items) };
+}
+function sessionReportPayload(data, discussedEvents, nextSession) {
+  return { ...data, id: data.id || newEntityId('seances'), prochaineSeance: nextSession, bases: revisionMap(discussedEvents) };
+}
 
 RENDERERS.seances = renderSessions;
 function renderSessions() {
@@ -95,28 +104,44 @@ function renderSessions() {
   });
 
   // agenda: reorder, remove, add
-  const move = async (i, j) => {
-    const l = agenda();
-    [l[i], l[j]] = [l[j], l[i]];
-    await Promise.all(l.map((e, k) => e.aAborderOrdre === k ? null : saveEvent({ ...e, aAborderOrdre: k })));
-    await reload(); renderSessions();
+  let agendaBusy = false;
+  const mutateAgenda = async (operation) => {
+    if (agendaBusy) return;
+    agendaBusy = true;
+    const controls = [...app.querySelectorAll('#odj button, [data-ajouter], #odj-ajout')];
+    controls.forEach((control) => { control.disabled = true; });
+    try {
+      await operation();
+      await reload(); renderSessions();
+    } catch (err) {
+      if (err.status === 409) {
+        try { await reload(); renderSessions(); }
+        catch { controls.forEach((control) => { control.disabled = false; }); }
+      } else controls.forEach((control) => { control.disabled = false; });
+      toast(translate('Erreur : {{error}}', { error: err.message }));
+    } finally {
+      agendaBusy = false;
+    }
   };
-  app.querySelectorAll('[data-monter]').forEach(b => b.addEventListener('click', () => move(+b.dataset.monter, +b.dataset.monter - 1)));
-  app.querySelectorAll('[data-descendre]').forEach(b => b.addEventListener('click', () => move(+b.dataset.descendre, +b.dataset.descendre + 1)));
-  app.querySelectorAll('[data-retirer]').forEach(b => b.addEventListener('click', async () => {
+  const move = async (i, j) => {
+    const items = agenda();
+    [items[i], items[j]] = [items[j], items[i]];
+    await api('POST', '/api/agenda/reorder', reorderPayload(items));
+  };
+  app.querySelectorAll('[data-monter]').forEach(b => b.addEventListener('click', () => mutateAgenda(() => move(+b.dataset.monter, +b.dataset.monter - 1))));
+  app.querySelectorAll('[data-descendre]').forEach(b => b.addEventListener('click', () => mutateAgenda(() => move(+b.dataset.descendre, +b.dataset.descendre + 1))));
+  app.querySelectorAll('[data-retirer]').forEach(b => b.addEventListener('click', () => mutateAgenda(async () => {
     const e = findEvent(b.dataset.retirer);
     await saveEvent({ ...e, aAborder: false });
-    await reload(); renderSessions();
     toast(translate('Retiré de l’ordre du jour'), { label: translate('Annuler'), fn: async () => { await saveEvent(e); await reload(); renderSessions(); } });
-  }));
+  })));
   const add = async (e) => {
     await saveEvent({ ...e, aAborder: true, aAborderDepuis: new Date().toISOString(), aAborderOrdre: null }); // no rank: goes to the end of the list
-    await reload(); renderSessions();
   };
-  app.querySelectorAll('[data-ajouter]').forEach(b => b.addEventListener('click', () => add(findEvent(b.dataset.ajouter))));
+  app.querySelectorAll('[data-ajouter]').forEach(b => b.addEventListener('click', () => mutateAgenda(() => add(findEvent(b.dataset.ajouter)))));
   $('odj-ajout').addEventListener('change', (e) => {
     const ev = state.journal.events.find(x => x.titre === e.target.value && !x.aAborder);
-    if (ev) add(ev);
+    if (ev) mutateAgenda(() => add(ev));
   });
   $('odj-ajout').addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
@@ -124,7 +149,7 @@ function renderSessions() {
     const v = e.target.value.trim().toLowerCase();
     const ev = state.journal.events.find(x => !x.aAborder && x.titre.toLowerCase() === v)
       || state.journal.events.find(x => !x.aAborder && x.titre.toLowerCase().includes(v));
-    if (ev) add(ev); else toast(translate('Aucun événement ne correspond'));
+    if (ev) mutateAgenda(() => add(ev)); else toast(translate('Aucun événement ne correspond'));
   });
 
   app.querySelectorAll('a.lien-ev').forEach(a => {
@@ -183,12 +208,15 @@ function reportForm(id) {
         <input type="range" id="cr-hum" min="1" max="10" value="${s?.humeurApres || 5}" style="width:100%"></div>
       ${s ? '' : `<div><label for="cr-prochaine">${esc(translate('Prochaine séance le'))}</label><input type="date" id="cr-prochaine"></div>`}
     </div>
+    <p class="hl-erreur" id="cr-error" role="alert"></p>
     <div class="boutons">
       <button class="action" type="submit">${esc(translate('Enregistrer le compte rendu'))}</button>
       <button class="action secondaire" type="button" id="cr-annuler">${esc(translate('Annuler'))}</button>
     </div>
   </form>`;
   let moodTouched = !!s?.humeurApres;
+  const reportId = s?.id || newEntityId('seances');
+  let previousNextSession = r.prochaineSeance || '';
   const range = zone.querySelector('#cr-hum');
   range.addEventListener('input', () => { moodTouched = true; zone.querySelector('#cr-hum-val').textContent = range.value; });
   zone.querySelector('#cr-annuler').addEventListener('click', () => { zone.innerHTML = ''; });
@@ -196,8 +224,13 @@ function reportForm(id) {
   zone.querySelector('#cr-notes').focus({ preventScroll: true });
   zone.querySelector('#form-cr').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const form = e.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    if (submit.disabled) return;
+    submit.disabled = true;
     const checkedIds = [...zone.querySelectorAll('[name="cr-ev"]:checked')].map(c => c.value);
     const data = {
+      id: reportId,
       date: zone.querySelector('#cr-date').value || today(),
       notes: zone.querySelector('#cr-notes').value.trim(),
       compris: zone.querySelector('#cr-compris').value.trim(),
@@ -205,17 +238,26 @@ function reportForm(id) {
       humeurApres: moodTouched ? Number(range.value) : null,
       evenements: checkedIds,
     };
-    if (s) await api('PUT', '/api/seances/' + s.id, { ...s, ...data });
-    else {
-      await api('POST', '/api/seances', data);
-      // discussed events leave the agenda; the others stay for next time
-      for (const id2 of checkedIds) { const ev = findEvent(id2); if (ev?.aAborder) await saveEvent({ ...ev, aAborder: false, aAborderOrdre: null }); }
-      const next = zone.querySelector('#cr-prochaine').value;
-      await api('PUT', '/api/reglages', { prochaineSeance: next || '' });
+    try {
+      if (s) await api('PUT', '/api/seances/' + s.id, { ...s, ...data });
+      else {
+        const discussed = checkedIds.map(findEvent).filter(Boolean);
+        const next = zone.querySelector('#cr-prochaine').value;
+        await api('POST', '/api/session-reports', sessionReportPayload({ ...data, baseProchaineSeance: previousNextSession }, discussed, next || ''));
+      }
+      await reload();
+      renderSessions();
+      toast(s ? translate('Compte rendu modifié') : translate('Compte rendu enregistré'));
+    } catch (err) {
+      if (!s && err.status === 409) {
+        try {
+          await reload();
+          previousNextSession = state.journal.reglages.prochaineSeance || '';
+        } catch { /* keep the original conflict visible */ }
+      }
+      zone.querySelector('#cr-error').textContent = translate('Erreur : {{error}}', { error: err.message });
+      submit.disabled = false;
     }
-    await reload();
-    renderSessions();
-    toast(s ? translate('Compte rendu modifié') : translate('Compte rendu enregistré'));
   });
 }
 

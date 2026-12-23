@@ -597,6 +597,120 @@ async function handleApi(req, res, url, local) {
     return sendJson(res, 200, { local, portReseau: NETWORK_PORT });
   }
 
+  // Agenda reordering is one atomic mutation, not one request per event.
+  if (p === '/api/agenda/reorder' && method === 'POST') {
+    const body = await readJson(req);
+    return serializeMutation(() => {
+      const journal = loadJournal();
+      if (!body || !Array.isArray(body.ids) || body.ids.length > 1000
+        || !body.bases || typeof body.bases !== 'object' || Array.isArray(body.bases)) {
+        return sendJson(res, 400, { error: 'requête invalide' });
+      }
+      const ids = body.ids;
+      if (ids.some((id) => typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) || new Set(ids).size !== ids.length) {
+        return sendJson(res, 400, { error: 'identifiant invalide' });
+      }
+      const byId = new Map(journal.events.map((event) => [event.id, event]));
+      if (ids.some((id) => !byId.has(id))) return sendJson(res, 404, { error: 'élément introuvable' });
+      const currentIds = journal.events.filter((event) => event.aAborder).map((event) => event.id);
+      const requestedSet = new Set(ids);
+      if (currentIds.length !== ids.length || currentIds.some((id) => !requestedSet.has(id))) {
+        return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: null, agenda: currentIds });
+      }
+      const currentOrder = journal.events.filter((event) => event.aAborder)
+        .sort((a, b) => (a.aAborderOrdre ?? 1e9) - (b.aAborderOrdre ?? 1e9)
+          || (a.aAborderDepuis || '').localeCompare(b.aAborderDepuis || ''))
+        .map((event) => event.id);
+      // A retry after a lost response is a no-op, even though revisions changed.
+      if (currentOrder.every((id, index) => id === ids[index])) {
+        return sendJson(res, 200, { ok: true, events: ids.map((id) => byId.get(id)) });
+      }
+      for (const id of ids) {
+        const event = byId.get(id);
+        if (body.bases[id] !== (event.modifieLe || '-')) {
+          return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: event });
+        }
+      }
+      let changed = false;
+      ids.forEach((id, index) => {
+        const event = byId.get(id);
+        if (event.aAborderOrdre === index) return;
+        event.aAborderOrdre = index;
+        event.modifieLe = modificationNow();
+        changed = true;
+      });
+      if (changed) saveJournal(journal);
+      return sendJson(res, 200, { ok: true, events: ids.map((id) => byId.get(id)) });
+    });
+  }
+
+  // Creating a report, clearing discussed events, and setting the next session
+  // must succeed or fail together. A client-generated ID makes retries idempotent.
+  if (p === '/api/session-reports' && method === 'POST') {
+    const body = await readJson(req);
+    return serializeMutation(() => {
+      const journal = loadJournal();
+      if (!body || (body.id !== undefined && (typeof body.id !== 'string' || !/^[\w-]{1,64}$/.test(body.id)))) {
+        return sendJson(res, 400, { error: 'identifiant invalide' });
+      }
+      if (body.id) {
+        const existing = journal.seances.find((session) => session.id === body.id);
+        if (existing) return sendJson(res, 200, { session: existing, events: [], prochaineSeance: journal.reglages.prochaineSeance || '' });
+      }
+      const ids = body.evenements;
+      if (typeof body.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date)
+        || !Array.isArray(ids) || ids.length > 1000 || new Set(ids).size !== ids.length
+        || ids.some((id) => typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id))
+        || ['notes', 'compris', 'pistes'].some((key) => typeof body[key] !== 'string')
+        || !(body.humeurApres === null || (Number.isInteger(body.humeurApres) && body.humeurApres >= 1 && body.humeurApres <= 10))
+        || typeof body.prochaineSeance !== 'string'
+        || (body.prochaineSeance && !/^\d{4}-\d{2}-\d{2}$/.test(body.prochaineSeance))
+        || typeof body.baseProchaineSeance !== 'string'
+        || !body.bases || typeof body.bases !== 'object' || Array.isArray(body.bases)) {
+        return sendJson(res, 400, { error: 'requête invalide' });
+      }
+      if ((journal.reglages.prochaineSeance || '') !== body.baseProchaineSeance) {
+        return sendJson(res, 409, {
+          error: 'modifié ailleurs entre-temps', actuel: null,
+          prochaineSeance: journal.reglages.prochaineSeance || '',
+        });
+      }
+      const byId = new Map(journal.events.map((event) => [event.id, event]));
+      if (ids.some((id) => !byId.has(id))) return sendJson(res, 404, { error: 'élément introuvable' });
+      for (const id of ids) {
+        const event = byId.get(id);
+        if (body.bases[id] !== (event.modifieLe || '-')) {
+          return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: event });
+        }
+      }
+      const session = {
+        id: body.id || uid('sea'),
+        date: body.date,
+        notes: body.notes,
+        compris: body.compris,
+        pistes: body.pistes,
+        humeurApres: body.humeurApres,
+        evenements: [...ids],
+        modifieLe: modificationNow(),
+      };
+      journal.seances.push(session);
+      for (const id of ids) {
+        const event = byId.get(id);
+        if (!event.aAborder) continue;
+        event.aAborder = false;
+        event.aAborderOrdre = null;
+        event.modifieLe = modificationNow();
+      }
+      journal.reglages.prochaineSeance = body.prochaineSeance;
+      saveJournal(journal);
+      return sendJson(res, 201, {
+        session,
+        events: ids.map((id) => byId.get(id)),
+        prochaineSeance: journal.reglages.prochaineSeance,
+      });
+    });
+  }
+
   // Generic CRUD: /api/<collection>[/:id]
   let m = p.match(/^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/);
   if (m) {

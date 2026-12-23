@@ -11,7 +11,7 @@
    a versioned protocol with separately-cached files: do not rename. */
 'use strict';
 
-const CACHE = 'me-interface-v6';
+const CACHE = 'me-interface-v7';
 const INTERFACE = [
   '/', '/style.css', '/i18n.js', '/app.js', '/frise.js', '/seances.js', '/reglages.js', '/horsligne.js',
   '/manifest.webmanifest', '/icone.svg', '/icone-192.png', '/icone-512.png',

@@ -37,6 +37,8 @@ data/
 
 Les modifications sont sérialisées et relisent l’état le plus récent avant d’écrire. Les révisions `modifieLe` sont strictement croissantes et une base obsolète (`X-Base-Modif`) est refusée au lieu d’écraser une version plus récente. Chaque écriture utilise un fichier temporaire unique suivi d’un renommage atomique. Une copie est réalisée avant la première modification de chaque journée ; les 30 copies les plus récentes sont conservées. Des copies manuelles et une restauration atomique sont disponibles dans **Réglages → Sauvegardes**, sans supprimer la source avant la fin de la restauration.
 
+La réorganisation de l’ordre du jour (`POST /api/agenda/reorder`) et la création d’un compte rendu (`POST /api/session-reports`) sont également des mutations atomiques : événements, séance et date de la prochaine séance ne peuvent pas être laissés à moitié mis à jour. Un nouvel essai après une réponse perdue est idempotent ; le client conserve notamment le même identifiant de rapport pendant toute la durée du formulaire. La date de la prochaine séance est protégée par une valeur de base contre les écritures concurrentes. Le mode hors ligne applique ces opérations à la copie chiffrée et les synchronise comme une seule unité ; un conflit groupé bloque les écritures suivantes jusqu’à son arbitrage, et un rejet définitif est signalé au lieu d’être présenté comme un succès.
+
 **Important :** ce dépôt est public. Ne jamais ajouter `data/`, un export du journal, une clé API, un jeton d’appareil ou une sauvegarde contenant des données réelles. Utiliser exclusivement des fixtures synthétiques dans les tests.
 
 ## Fonctionnalités
@@ -85,7 +87,8 @@ test/
     ├── api-revisions.test.js      # révisions et conflits côté client
     ├── server-i18n.test.js        # serveur réel avec dossier temporaire
     ├── server-network.test.js     # appairage, phrase secrète et page fermée
-    ├── server-persistence.test.js # concurrence, backups, confidentialité et fichiers
+    ├── server-persistence.test.js # concurrence, workflows atomiques, backups et fichiers
+    ├── workflow-client.test.js    # payloads et workflows hors ligne avec données synthétiques
     └── views-i18n.test.js         # rendu FR/EN des vues avec données synthétiques
 ```
 

@@ -63,6 +63,8 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Use unique temporary files followed by atomic rename; never share one fixed temporary filename across concurrent writes.
 - Read and validate backup sources before rotation, preserve them until the atomic restore succeeds, and rotate only afterward.
 - Multi-entity workflows must be atomic from the caller’s perspective.
+- Use `POST /api/agenda/reorder` for agenda order changes and `POST /api/session-reports` for report creation; do not split them into independent CRUD requests. Keep a new report ID stable for the form’s lifetime so retries are idempotent; an already-applied agenda order is a successful no-op. Check `baseProchaineSeance` before changing the next-session date.
+- Offline combined workflows must remain one queue/conflict unit; later writes wait until a combined conflict is resolved. Only revision/missing-entity responses become conflicts; permanent rejections restore the PC snapshot and propagate an error.
 - Propagate storage and server errors; never display success before durable persistence or server acceptance.
 
 ## Browser performance

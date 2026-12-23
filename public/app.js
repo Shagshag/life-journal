@@ -30,6 +30,13 @@ const STATUSES = [['en-cours', translate("en cours")], ['termine', translate("te
 const STATUS_LABELS = Object.fromEntries(STATUSES);
 
 // ---------- API ----------
+function newEntityId(coll) {
+  const prefixes = { events: 'ev', persons: 'pers', seances: 'sea', chapitres: 'chap', humeurs: 'hum' };
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return prefixes[coll] + '-' + [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function revisionForRequest(method, path, body) {
   const match = path.match(/^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/);
   if (!match) return undefined;
