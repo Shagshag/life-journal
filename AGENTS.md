@@ -77,6 +77,9 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Invalidate asynchronous settings responses and timers when a newer render or request supersedes them.
 - Use structured maps and normalized keys for cross-reference aggregation; never concatenate user text with delimiter characters such as `|`.
 - Keep click-through filters consistent with the events counted in cross-reference tables.
+- Parse date-only values strictly and use UTC midnights/getters for date arithmetic; reserve local formatters for the current local day.
+- Validate new editor and chapter dates/ranges before persistence, and isolate malformed legacy dates as unknown at the display boundary.
+- Generate timeline ticks from calendar day/month/year units, not fixed 30-day or 365-day increments.
 
 ## Browser performance
 

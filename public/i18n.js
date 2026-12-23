@@ -184,6 +184,7 @@ const EN_MESSAGES = Object.freeze(
   "Le titre est obligatoire.": "A title is required.",
   "Pour placer l’événement sur la frise, indiquez une année ou des dates « au plus tôt / au plus tard ».": "To place the event on the timeline, enter a year or “earliest / latest” dates.",
   "La fin est antérieure au début : vérifiez les dates.": "The end is before the start: check the dates.",
+  "Date invalide : utilisez le format AAAA-MM-JJ.": "Invalid date: use YYYY-MM-DD format.",
   "Un titre suffit — tout le reste est facultatif et peut être complété plus tard.": "A title is enough—everything else is optional and can be added later.",
   "Idée floue, date inconnue : capturez maintenant, précisez ensuite.": "Vague idea, unknown date: capture it now and add details later.",
   "Que s’est-il passé ? *": "What happened? *",

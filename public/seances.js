@@ -3,7 +3,7 @@
 'use strict';
 
 function sortedSessions() { return [...state.journal.seances].sort((a, b) => (b.date || '').localeCompare(a.date || '')); }
-function lastSession() { return sortedSessions().find(s => s.date && s.date <= today()) || null; }
+function lastSession() { return sortedSessions().find(s => parseISO(s.date) !== null && s.date <= today()) || null; }
 function agenda() {
   return state.journal.events.filter(e => e.aAborder)
     .sort((a, b) => (a.aAborderOrdre ?? 1e9) - (b.aAborderOrdre ?? 1e9) || (a.aAborderDepuis || '').localeCompare(b.aAborderDepuis || ''));
@@ -14,12 +14,17 @@ function newSince(dateIso) {
   return state.journal.events.filter(e => (e.creeLe && e.creeLe.slice(0, 10) > dateIso) || (e.debut?.borneInf && e.debut.borneInf > dateIso))
     .sort(byChrono);
 }
-function daysBetween(a, b) { return Math.round((parseISO(b) - parseISO(a)) / 86400000); }
+function daysBetween(a, b) {
+  const start = parseISO(a), end = parseISO(b);
+  return start === null || end === null ? null : Math.round((end - start) / DAY_MS);
+}
 function describeDate(iso) {
   if (!iso) return '';
+  const pretty = fmtPretty(iso);
   const n = daysBetween(today(), iso);
+  if (n === null) return pretty || iso;
   const rel = n === 0 ? translate('aujourd’hui') : n === 1 ? translate('demain') : n === -1 ? translate('hier') : n > 0 ? translate('dans {{n}} jours', { n }) : translate('il y a {{n}} jours', { n: -n });
-  return `${fmtPretty(iso)} (${rel})`;
+  return `${pretty} (${rel})`;
 }
 async function saveEvent(ev) { await api('PUT', '/api/events/' + ev.id, ev); }
 function revisionMap(items) {

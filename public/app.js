@@ -148,18 +148,35 @@ function updateDatalists() {
 }
 
 // ---------- date utilities ----------
-function parseISO(s) { // "YYYY-MM-DD" -> ms (local midnight)
-  if (!s) return null;
-  const [y, m, d] = s.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1).getTime();
+const DAY_MS = 86400000;
+// Date-only values use UTC midnights so calendar arithmetic never crosses DST.
+function utcDate(year, month, day) {
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month, day);
+  return date;
+}
+function parseISO(s) { // strict "YYYY-MM-DD" -> UTC midnight, or null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const date = utcDate(year, month - 1, day);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date.getTime();
 }
 function fmtISO(ms) {
+  if (!Number.isFinite(ms)) return '';
   const d = new Date(ms);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  return String(d.getUTCFullYear()).padStart(4, '0') + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function fmtLocalISO(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  return String(d.getFullYear()).padStart(4, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 const MONTH_NAMES_FR = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
 function formatPretty(s, months) {
-  if (!s) return '';
+  if (parseISO(s) === null) return '';
   const [y, m, d] = s.split('-').map(Number);
   return d + ' ' + months[m - 1] + ' ' + y;
 }
@@ -167,16 +184,29 @@ function formatPretty(s, months) {
 function fmtPrettyFR(s) { return formatPretty(s, MONTH_NAMES_FR); }
 // Display-only dates follow the UI language.
 function fmtPretty(s) { return formatPretty(s, MONTH_NAMES_FR.map((month) => translate(month))); }
-function decade(ms) { return Math.floor(new Date(ms).getFullYear() / 10) * 10; }
+function decade(ms) { return Math.floor(new Date(ms).getUTCFullYear() / 10) * 10; }
 
-function evSpan(ev) { // {inf, sup, known}
+function evSpan(ev) { // {inf, sup, known}; malformed legacy dates stay visible as unknown
+  const unknown = { inf: null, sup: null, known: false };
   const d = ev.debut;
-  if (!d || d.precision === 'inconnue' || !d.borneInf) return { inf: null, sup: null, known: false };
+  if (!d || d.precision === 'inconnue' || !d.borneInf) return unknown;
   const inf = parseISO(d.borneInf);
+  if (inf === null) return unknown;
+  let sup = d.borneSup ? parseISO(d.borneSup) : inf;
+  if (sup === null || sup < inf) return unknown;
   const end = ev.fin;
-  let sup = parseISO(d.borneSup) ?? inf;
-  if (end && end.borneSup) sup = Math.max(sup, parseISO(end.borneSup));
-  if (isOngoing(ev)) sup = Math.max(sup, parseISO(fmtISO(Date.now())));
+  if (end && !isOngoing(ev)) {
+    const endValue = end.borneSup || end.borneInf;
+    if (endValue) {
+      const endMs = parseISO(endValue);
+      if (endMs === null || endMs < inf) return unknown;
+      sup = Math.max(sup, endMs);
+    }
+  }
+  if (isOngoing(ev)) {
+    const current = parseISO(today());
+    if (current !== null) sup = Math.max(sup, current);
+  }
   return { inf, sup, known: true };
 }
 function isOngoing(ev) { return ev.fin?.precision === ONGOING; }
@@ -187,7 +217,10 @@ function endText(ev) { // end label of a period
 function isPeriod(ev) {
   const s = evSpan(ev);
   if (s.known && isOngoing(ev)) return true;
-  return s.known && ev.fin && ev.fin.borneInf && (parseISO(ev.fin.borneSup || ev.fin.borneInf) - parseISO(ev.debut.borneInf)) > 3 * 86400000;
+  if (!s.known || !ev.fin?.borneInf) return false;
+  const start = parseISO(ev.debut.borneInf);
+  const end = parseISO(ev.fin.borneSup || ev.fin.borneInf);
+  return start !== null && end !== null && end - start > 3 * DAY_MS;
 }
 function personName(id) {
   const p = state.journal.persons.find((x) => x.id === id);
@@ -222,11 +255,11 @@ function passesFilters(ev, f) {
   if (f.decade && (!s.known || decade(s.inf) !== Number(f.decade))) return false;
   if (f.yearMin) {
     if (!s.known) return false;
-    if (new Date(s.sup).getFullYear() < Number(f.yearMin)) return false;
+    if (new Date(s.sup).getUTCFullYear() < Number(f.yearMin)) return false;
   }
   if (f.yearMax) {
     if (!s.known) return false;
-    if (new Date(s.inf).getFullYear() > Number(f.yearMax)) return false;
+    if (new Date(s.inf).getUTCFullYear() > Number(f.yearMax)) return false;
   }
   if (f.q) {
     const hay = [ev.titre, ev.description, ev.lieu, ev.contexte, ev.hypothese, ev.tcc?.pensee, ev.tcc?.alternative,
@@ -679,8 +712,8 @@ function initEventForm(host, ev, prefilled) {
       const additions = [];
       // date: only if still « je ne sais pas »
       const selDebut = form.querySelector('[name="debut-precision"]');
-      if (selDebut.value === 'inconnue' && r.date && r.date.precision !== 'inconnue' && /^\d{4}-\d{2}-\d{2}$/.test(r.date.debut)) {
-        const end = /^\d{4}-\d{2}-\d{2}$/.test(r.date.fin) ? r.date.fin : r.date.debut;
+      if (selDebut.value === 'inconnue' && r.date && r.date.precision !== 'inconnue' && parseISO(r.date.debut) !== null) {
+        const end = parseISO(r.date.fin) !== null ? r.date.fin : r.date.debut;
         selDebut.value = r.date.precision;
         if (r.date.precision === 'exacte') form.querySelector('[name="debut-valeur"]').value = r.date.debut;
         else {
@@ -737,6 +770,7 @@ function initEventForm(host, ev, prefilled) {
       form.querySelector('[name="titre"]').focus();
       return;
     }
+    let dateError = '';
     function readDate(prefix) {
       const precision = form.querySelector(`[name="${prefix}-precision"]`).value;
       const dateValue = form.querySelector(`[name="${prefix}-valeur"]`).value || '';
@@ -745,6 +779,10 @@ function initEventForm(host, ev, prefilled) {
       let sup = form.querySelector(`[name="${prefix}-borneSup"]`).value || null;
       if (precision === ONGOING) return { precision, valeur: '', label: 'en cours', borneInf: null, borneSup: null };
       if (precision === 'inconnue' || (precision === 'exacte' && !dateValue)) return null;
+      if (dateValue && parseISO(dateValue) === null) {
+        dateError = translate("Date invalide : utilisez le format AAAA-MM-JJ.");
+        return null;
+      }
       if (precision === 'exacte') return { precision, valeur: dateValue, label: fmtPrettyFR(dateValue), borneInf: dateValue, borneSup: dateValue };
       // missing bounds: deduced from a year written in the label (« vers 2015 »)
       if (!inf && !sup) {
@@ -753,16 +791,25 @@ function initEventForm(host, ev, prefilled) {
       }
       if (inf && !sup) sup = inf;
       if (sup && !inf) inf = sup;
-      if (inf && sup && inf > sup) [inf, sup] = [sup, inf];
+      if ((inf && parseISO(inf) === null) || (sup && parseISO(sup) === null)) {
+        dateError = translate("Date invalide : utilisez le format AAAA-MM-JJ.");
+        return null;
+      }
+      if (inf && sup && inf > sup) {
+        dateError = translate("La fin est antérieure au début : vérifiez les dates.");
+        return null;
+      }
       if (!inf && !label) return null;
       return { precision, valeur: dateValue, label: label || (inf && sup ? `${fmtPrettyFR(inf)} – ${fmtPrettyFR(sup)}` : ''), borneInf: inf, borneSup: sup };
     }
     const start = readDate('debut') || { precision: 'inconnue', valeur: '', label: 'date inconnue', borneInf: null, borneSup: null };
+    if (dateError) { msg.textContent = dateError; return; }
     if (start.precision !== 'inconnue' && !start.borneInf) {
       msg.textContent = translate("Pour placer l’événement sur la frise, indiquez une année ou des dates « au plus tôt / au plus tard ».");
       return;
     }
     const endRead = readDate('fin');
+    if (dateError) { msg.textContent = dateError; return; }
     if (endRead && endRead.borneSup && start.borneInf && endRead.borneSup < start.borneInf) {
       msg.textContent = translate("La fin est antérieure au début : vérifiez les dates.");
       return;
@@ -1346,7 +1393,7 @@ function renderExport() {
     download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), 'journal-selection.json');
   });
   document.getElementById('ex-txt').addEventListener('click', () => {
-    download(new Blob([sessionText(results)], { type: 'text/plain;charset=utf-8' }), 'seance-' + fmtISO(Date.now()) + '.txt');
+    download(new Blob([sessionText(results)], { type: 'text/plain;charset=utf-8' }), 'seance-' + today() + '.txt');
   });
   document.getElementById('ex-copier').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(sessionText(results)); toast(translate("Texte copié dans le presse-papiers")); }
@@ -1364,7 +1411,7 @@ function download(blob, name) {
 
 function sessionText(evs) {
   const lines = [];
-  lines.push(translate("JOURNAL DE VIE — sélection pour la séance du {{date}}", { date: fmtPretty(fmtISO(Date.now())) }));
+  lines.push(translate("JOURNAL DE VIE — sélection pour la séance du {{date}}", { date: fmtPretty(today()) }));
   lines.push(translate("(données personnelles, généré localement — {{count}} événement(s))", { count: evs.length }));
   lines.push('');
   const sorted = [...evs].sort(byChrono);
@@ -1411,7 +1458,7 @@ async function start() {
 // =====================================================================
 // MOOD OF THE DAY & WRITING IDEAS (displayed on the entry page)
 // =====================================================================
-function today() { return fmtISO(Date.now()); }
+function today() { return fmtLocalISO(Date.now()); }
 function moodColor(n) { // 1 = soft red … 10 = green
   const h = Math.round(((n - 1) / 9) * 130);
   return `hsl(${h} 60% 52%)`;
@@ -1420,17 +1467,20 @@ function moodColor(n) { // 1 = soft red … 10 = green
 // mini bar chart of the last N days
 function moodChart(days = 30, since = null) {
   const byDate = new Map(state.journal.humeurs.map(h => [h.date, h]));
-  const end = Date.now();
-  const start = since ? parseISO(since) : end - (days - 1) * 86400000;
-  const n = Math.max(14, Math.round((end - Math.min(start, end)) / 86400000) + 1); // at least 2 weeks displayed
-  const displayStart = end - (n - 1) * 86400000;
+  const end = parseISO(today());
+  if (end === null) return { svg: '', average: null, count: 0 };
+  const requestedStart = since ? parseISO(since) : null;
+  const start = requestedStart ?? end - (days - 1) * DAY_MS;
+  const n = Math.max(14, Math.round((end - Math.min(start, end)) / DAY_MS) + 1); // at least 2 weeks displayed
+  const displayStart = end - (n - 1) * DAY_MS;
   const W = 300, H = 70, bw = W / n;
   let bars = '', count = 0, total = 0;
   for (let i = 0; i < n; i++) {
-    const d = fmtISO(displayStart + i * 86400000);
+    const current = displayStart + i * DAY_MS;
+    const d = fmtISO(current);
     const h = byDate.get(d);
     if (!h) { bars += `<rect x="${i * bw + bw * .15}" y="${H - 2}" width="${bw * .7}" height="2" rx="1" class="h-vide"/>`; continue; }
-    if (displayStart + i * 86400000 >= start - 43200000) { count++; total += h.note; }
+    if (current >= start) { count++; total += h.note; }
     const hh = (h.note / 10) * (H - 4);
     bars += `<rect x="${i * bw + bw * .15}" y="${H - hh}" width="${bw * .7}" height="${hh}" rx="${Math.min(3, bw * .3)}" fill="${moodColor(h.note)}"><title>${fmtPretty(d)} : ${h.note}/10${h.mot ? ' — ' + esc(h.mot) : ''}</title></rect>`;
   }

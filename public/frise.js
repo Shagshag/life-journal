@@ -5,34 +5,93 @@
 // Some French abbreviations are identical to full month names and share their
 // catalog keys; English therefore uses full names consistently on the axis.
 const MONTHS = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'].map(m => translate(m));
-const STEP_MS = [86400000, 7*86400000, 30*86400000, 91*86400000, 182*86400000, 365*86400000, 2*365*86400000, 5*365*86400000, 10*365*86400000, 25*365*86400000];
+const TIME_STEPS = [
+  { unit: 'day', amount: 1, ms: DAY_MS },
+  { unit: 'day', amount: 7, ms: 7 * DAY_MS },
+  { unit: 'month', amount: 1, ms: 30 * DAY_MS },
+  { unit: 'month', amount: 3, ms: 91 * DAY_MS },
+  { unit: 'month', amount: 6, ms: 182 * DAY_MS },
+  { unit: 'year', amount: 1, ms: 365 * DAY_MS },
+  { unit: 'year', amount: 2, ms: 2 * 365 * DAY_MS },
+  { unit: 'year', amount: 5, ms: 5 * 365 * DAY_MS },
+  { unit: 'year', amount: 10, ms: 10 * 365 * DAY_MS },
+  { unit: 'year', amount: 25, ms: 25 * 365 * DAY_MS },
+];
 // Keys match persisted precision values plus the internal 'periode' type: do not rename.
 const EVENT_COLORS = { exacte: '#2e9e6a', approximative: '#e09a2c', fourchette: '#8b5cf6', periode: '#5b5bd6' };
 const CHAPTER_COLORS = ['#5b5bd6', '#2e9e6a', '#e09a2c', '#d14343', '#0ea5b7', '#8b5cf6', '#c2649a', '#6b7280'];
 const CURVE_COLORS = ['#d14343', '#5b5bd6', '#e09a2c', '#0ea5b7', '#8b5cf6', '#c2649a'];
 
+function chapterSpan(c) {
+  const inf = parseISO(c.debut);
+  if (inf === null) return null;
+  const sup = parseISO(c.fin || today());
+  return sup === null || sup < inf ? null : { inf, sup };
+}
 function frameTimeline() {
   const f = state.timeline;
   const bounds = state.journal.events.map(evSpan).filter(s => s.known).flatMap(s => [s.inf, s.sup]);
-  for (const c of state.journal.chapitres) { if (c.debut) bounds.push(parseISO(c.debut)); if (c.fin) bounds.push(parseISO(c.fin)); }
+  for (const c of state.journal.chapitres) {
+    const span = chapterSpan(c);
+    if (span) bounds.push(span.inf, span.sup);
+  }
   if (bounds.length) {
     const min = Math.min(...bounds), max = Math.max(...bounds);
-    const pad = Math.max(365 * 86400000, (max - min) * 0.06);
+    const pad = Math.max(365 * DAY_MS, (max - min) * 0.06);
     f.t0 = min - pad; f.t1 = max + pad;
-  } else { const n = Date.now(); f.t0 = n - 10 * 365 * 86400000; f.t1 = n; }
+  } else { const n = parseISO(today()); f.t0 = n - 10 * 365 * DAY_MS; f.t1 = n; }
 }
 
 // « 2008 » -> 2008-01-01 (start) or 2008-12-31 (end); « 2008-09 » -> month; full date unchanged
 function parseFlexibleDate(s, isEnd) {
   s = (s || '').trim();
-  if (/^\d{4}$/.test(s)) return isEnd ? `${s}-12-31` : `${s}-01-01`;
-  if (/^\d{4}-\d{2}$/.test(s)) {
-    if (!isEnd) return s + '-01';
-    const [y, m] = s.split('-').map(Number);
-    return fmtISO(new Date(y, m, 0).getTime());
+  if (/^\d{4}$/.test(s)) {
+    const result = isEnd ? `${s}-12-31` : `${s}-01-01`;
+    return parseISO(result) === null ? '' : result;
   }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  return '';
+  if (/^\d{4}-\d{2}$/.test(s)) {
+    const start = s + '-01';
+    if (parseISO(start) === null) return '';
+    if (!isEnd) return start;
+    const [year, month] = s.split('-').map(Number);
+    return fmtISO(utcDate(year, month, 0).getTime());
+  }
+  return parseISO(s) === null ? '' : s;
+}
+function firstTimelineTick(t0, step) {
+  if (!Number.isFinite(t0)) return NaN;
+  if (step.unit === 'day') {
+    const size = step.amount * DAY_MS;
+    return Math.ceil(t0 / size) * size;
+  }
+  const date = new Date(t0);
+  if (step.unit === 'month') {
+    const monthTick = (value) => {
+      const year = Math.floor(value / 12);
+      return utcDate(year, value - year * 12, 1).getTime();
+    };
+    let aligned = Math.ceil((date.getUTCFullYear() * 12 + date.getUTCMonth()) / step.amount) * step.amount;
+    let tick = monthTick(aligned);
+    if (tick < t0) { aligned += step.amount; tick = monthTick(aligned); }
+    return tick;
+  }
+  let year = Math.ceil(date.getUTCFullYear() / step.amount) * step.amount;
+  let tick = utcDate(year, 0, 1).getTime();
+  if (tick < t0) { year += step.amount; tick = utcDate(year, 0, 1).getTime(); }
+  return tick;
+}
+function nextTimelineTick(t, step) {
+  if (step.unit === 'day') return t + step.amount * DAY_MS;
+  const date = new Date(t);
+  return step.unit === 'month'
+    ? utcDate(date.getUTCFullYear(), date.getUTCMonth() + step.amount, 1).getTime()
+    : utcDate(date.getUTCFullYear() + step.amount, 0, 1).getTime();
+}
+function timelineTickLabel(t, step) {
+  const date = new Date(t);
+  if (step.unit === 'year') return String(date.getUTCFullYear());
+  if (step.unit === 'month') return MONTHS[date.getUTCMonth()] + ' ' + date.getUTCFullYear();
+  return date.getUTCDate() + ' ' + MONTHS[date.getUTCMonth()];
 }
 function shortYear(iso) { return iso ? iso.slice(0, 4) : ''; }
 
@@ -114,7 +173,7 @@ function renderTimeline() {
       sansDate: unknownEvents.length ? translate(' · {{count}} sans date', { count: unknownEvents.length }) : '',
     });
 
-    const chapters = state.journal.chapitres.filter(c => c.debut);
+    const chapters = state.journal.chapitres.filter(c => chapterSpan(c) !== null);
     const Y_AXE = 22;
     const Y0 = chapters.length ? 52 : 30;     // start of the event zone
     const CHAR_W = 5.8, laneH = 24, GAP = 8;
@@ -178,7 +237,8 @@ function renderTimeline() {
       <stop offset="1" stop-color="${EVENT_COLORS.periode}" stop-opacity="0.25"/></linearGradient></defs>`;
     // chapters (in the background)
     chapters.forEach((c, i) => {
-      const a = x(parseISO(c.debut)), b = x(parseISO(c.fin || fmtISO(Date.now())) + 86400000);
+      const span = chapterSpan(c);
+      const a = x(span.inf), b = x(span.sup + DAY_MS);
       if (b < ML() || a > W() - MR) return;
       const xa = Math.max(a, ML()), xb = Math.min(b, W() - MR);
       const color = c.couleur || CHAPTER_COLORS[i % CHAPTER_COLORS.length];
@@ -187,21 +247,19 @@ function renderTimeline() {
       if (xb - xa > 30) out += `<text class="chap-label" x="${xa + 6}" y="${Y_AXE + 19}" font-size="10.5">${esc(c.nom.slice(0, Math.floor((xb - xa - 10) / 6)))}</text>`;
     });
 
-    // time axis
+    // time axis: approximate steps choose density; real ticks follow the UTC calendar
     const span = f.t1 - f.t0;
-    const step = STEP_MS.find(s => span / s <= Math.max(4, (W() - ML()) / 90)) || STEP_MS[STEP_MS.length - 1];
-    let t = Math.ceil(f.t0 / step) * step;
-    while (t <= f.t1) {
+    const step = TIME_STEPS.find(s => span / s.ms <= Math.max(4, (W() - ML()) / 90)) || TIME_STEPS[TIME_STEPS.length - 1];
+    let t = firstTimelineTick(f.t0, step);
+    let tickCount = 0;
+    while (t <= f.t1 && tickCount++ < 1000) {
       const px = x(t);
       if (px >= ML()) {
-        const d = new Date(t);
-        const lbl = (step >= 365 * 86400000) ? String(d.getFullYear())
-          : (step >= 30 * 86400000) ? MONTHS[d.getMonth()] + ' ' + d.getFullYear()
-          : d.getDate() + ' ' + MONTHS[d.getMonth()];
+        const lbl = timelineTickLabel(t, step);
         out += `<line x1="${px}" y1="${Y_AXE}" x2="${px}" y2="${height - 8}"/>
                 <text x="${px}" y="${Y_AXE - 8}" font-size="10" text-anchor="middle">${lbl}</text>`;
       }
-      t += step;
+      t = nextTimelineTick(t, step);
     }
     out += `<line class="axe" x1="${ML()}" y1="${Y_AXE}" x2="${W() - MR}" y2="${Y_AXE}"/>`;
 
@@ -268,7 +326,10 @@ function renderTimeline() {
         for (const p of points) out += `<circle class="ev-item point-courbe" data-ev="${p.ev.id}" cx="${x(p.t)}" cy="${yv(p.v)}" r="3.5" fill="${color}"><title>${esc(name)} ${p.v}/10 — ${esc(p.ev.titre)}</title></circle>`;
       });
       if (f.curveMood && state.journal.humeurs.length) {
-        const points = [...state.journal.humeurs].sort((a, b) => a.date.localeCompare(b.date)).map(hm => ({ t: parseISO(hm.date) + 43200000, v: hm.note, hm }));
+        const points = [...state.journal.humeurs].flatMap((hm) => {
+          const day = parseISO(hm.date);
+          return day === null ? [] : [{ t: day + DAY_MS / 2, v: hm.note, hm }];
+        }).sort((a, b) => a.t - b.t);
         legend.push([translate('humeur du jour'), 'var(--attenue)']);
         out += `<polyline class="courbe-humeur" fill="none" stroke-width="1.5" stroke-dasharray="4 3" points="${points.map(p => `${x(p.t)},${yv(p.v)}`).join(' ')}"/>`;
         for (const p of points) out += `<circle class="point-humeur" cx="${x(p.t)}" cy="${yv(p.v)}" r="2.5"><title>${fmtPretty(p.hm.date)} : ${esc(translate('humeur'))} ${p.v}/10${p.hm.mot ? ' — ' + esc(p.hm.mot) : ''}</title></circle>`;
@@ -323,7 +384,7 @@ function renderTimeline() {
   });
 
   function zoom(factor, center = (f.t0 + f.t1) / 2) {
-    const minSpan = 30 * 86400000, maxSpan = 120 * 365 * 86400000;
+    const minSpan = 30 * DAY_MS, maxSpan = 120 * 365 * DAY_MS;
     let n0 = center - (center - f.t0) * factor, n1 = center + (f.t1 - center) * factor;
     if (n1 - n0 < minSpan) { const m = (n0 + n1) / 2; n0 = m - minSpan / 2; n1 = m + minSpan / 2; }
     if (n1 - n0 > maxSpan) { const m = (n0 + n1) / 2; n0 = m - maxSpan / 2; n1 = m + maxSpan / 2; }
