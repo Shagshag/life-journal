@@ -94,6 +94,8 @@ function sourceKeys() {
       'IA désactivée (voir Réglages).',
       'sauvegarde introuvable',
       'route inconnue',
+      'URL invalide',
+      'identifiant invalide',
       'journal verrouillé : phrase secrète requise',
       'Ollama n’a pas répondu en 3 minutes : le modèle est trop lourd pour ce PC, essayez-en un plus petit (voir Réglages).',
       'L’IA a refusé de traiter ce texte.',

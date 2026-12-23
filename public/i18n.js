@@ -326,6 +326,8 @@ const EN_MESSAGES = Object.freeze(
   "IA désactivée (voir Réglages).": "AI disabled (see Settings).",
   "sauvegarde introuvable": "backup not found",
   "route inconnue": "unknown route",
+  "URL invalide": "Invalid URL",
+  "identifiant invalide": "invalid ID",
   "journal verrouillé : phrase secrète requise": "journal locked: passphrase required",
   "Ollama n’a pas répondu en 3 minutes : le modèle est trop lourd pour ce PC, essayez-en un plus petit (voir Réglages).": "Ollama did not respond within 3 minutes: the model is too large for this PC; try a smaller one (see Settings).",
   "L’IA a refusé de traiter ce texte.": "AI refused to process this text.",

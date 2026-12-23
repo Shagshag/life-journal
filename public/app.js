@@ -30,6 +30,17 @@ const STATUSES = [['en-cours', translate("en cours")], ['termine', translate("te
 const STATUS_LABELS = Object.fromEntries(STATUSES);
 
 // ---------- API ----------
+function revisionForRequest(method, path, body) {
+  const match = path.match(/^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/);
+  if (!match) return undefined;
+  const [, coll, id] = match;
+  const list = state.journal[coll] || [];
+  const current = id ? list.find((item) => item.id === id)
+    : method === 'POST' && coll === 'humeurs' && body?.date ? list.find((item) => item.date === body.date)
+      : null;
+  return current ? (current.modifieLe || '-') : undefined;
+}
+
 async function api(method, path, body) {
   // phone: local copy + queue when the PC does not respond (horsligne.js)
   if (typeof offline !== 'undefined' && offline.active) return apiOffline(method, path, body);
@@ -38,9 +49,19 @@ async function api(method, path, body) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
+  if (method === 'PUT' || method === 'DELETE' || (method === 'POST' && path === '/api/humeurs')) {
+    const base = revisionForRequest(method, path, body);
+    if (base !== undefined) opt.headers['X-Base-Modif'] = base;
+  }
   const r = await fetch(path, opt);
   if (r.status === 401) { location.reload(); throw new Error(translate("appareil non autorisé")); }
-  if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
+  if (!r.ok) {
+    const payload = await r.json().catch(() => ({}));
+    const error = new Error(translate(payload.error || r.statusText));
+    error.status = r.status;
+    error.current = payload.actuel;
+    throw error;
+  }
   if (method !== 'GET') flashSaved();
   return r.json();
 }
@@ -1369,13 +1390,25 @@ function renderMood() {
     await api('POST', '/api/humeurs', { date: today(), note: note ?? current?.note, mot: mot ?? current?.mot ?? '' });
     await reload();
   };
+  const showSaveError = (err) => toast(translate("Erreur : {{error}}", { error: err.message }));
   el.querySelectorAll('[data-n]').forEach(b => b.addEventListener('click', async () => {
-    await save(Number(b.dataset.n));
-    renderMood();
-    document.getElementById('humeur-mot')?.focus();
+    if (b.disabled) return;
+    const buttons = [...el.querySelectorAll('[data-n]')];
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      await save(Number(b.dataset.n));
+      renderMood();
+      document.getElementById('humeur-mot')?.focus();
+    } catch (err) {
+      renderMood();
+      showSaveError(err);
+    }
   }));
   const mot = el.querySelector('#humeur-mot');
-  mot.addEventListener('change', () => save(null, mot.value.trim()));
+  mot.addEventListener('change', async () => {
+    mot.disabled = true;
+    try { await save(null, mot.value.trim()); } catch (err) { showSaveError(err); } finally { mot.disabled = false; }
+  });
   mot.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); mot.blur(); } });
 }
 

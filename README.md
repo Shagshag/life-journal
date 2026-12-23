@@ -35,7 +35,7 @@ data/
 └── prive/             # clé API et appareils appairés — jamais publier
 ```
 
-Chaque modification réécrit `journal.json` via un fichier temporaire puis un renommage. Une copie est réalisée avant la première modification de chaque journée. Des copies manuelles et une restauration sont disponibles dans **Réglages → Sauvegardes**.
+Les modifications sont sérialisées et relisent l’état le plus récent avant d’écrire. Les révisions `modifieLe` sont strictement croissantes et une base obsolète (`X-Base-Modif`) est refusée au lieu d’écraser une version plus récente. Chaque écriture utilise un fichier temporaire unique suivi d’un renommage atomique. Une copie est réalisée avant la première modification de chaque journée ; les 30 copies les plus récentes sont conservées. Des copies manuelles et une restauration atomique sont disponibles dans **Réglages → Sauvegardes**, sans supprimer la source avant la fin de la restauration.
 
 **Important :** ce dépôt est public. Ne jamais ajouter `data/`, un export du journal, une clé API, un jeton d’appareil ou une sauvegarde contenant des données réelles. Utiliser exclusivement des fixtures synthétiques dans les tests.
 
@@ -54,6 +54,10 @@ Chaque modification réécrit `journal.json` via un fichier temporaire puis un r
 - mode hors ligne chiffré sur téléphone HTTPS.
 
 Par défaut, le serveur n’écoute que sur `127.0.0.1` et aucune donnée n’est envoyée à un service distant. Les options réseau et IA cloud nécessitent une activation explicite.
+
+### Confidentialité de l’IA
+
+Avec Ollama, le modèle local peut utiliser les noms, tags et émotions du journal pour proposer des correspondances, sans quitter la machine. Avec l’API Claude, seuls le texte de l’événement en cours, les règles génériques et la date du jour sont envoyés : aucun nom ou alias de personne, historique de tags ou d’émotions, année de naissance ou autre contenu du journal n’est inclus.
 
 ## Internationalisation
 
@@ -77,9 +81,12 @@ public/
 │   ├── style.css         # styles
 │   └── manifest.webmanifest
 test/
-    ├── i18n.test.js          # catalogue, détection et attributs statiques
-    ├── server-i18n.test.js   # serveur réel avec dossier temporaire
-    └── views-i18n.test.js    # rendu FR/EN des vues avec données synthétiques
+    ├── i18n.test.js               # catalogue, détection et attributs statiques
+    ├── api-revisions.test.js      # révisions et conflits côté client
+    ├── server-i18n.test.js        # serveur réel avec dossier temporaire
+    ├── server-network.test.js     # appairage, phrase secrète et page fermée
+    ├── server-persistence.test.js # concurrence, backups, confidentialité et fichiers
+    └── views-i18n.test.js         # rendu FR/EN des vues avec données synthétiques
 ```
 
 Le dossier `data/` est créé localement et n’appartient pas au dépôt.

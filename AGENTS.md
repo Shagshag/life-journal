@@ -9,6 +9,7 @@ The default security and privacy boundary is non-negotiable:
 - the local server listens on `127.0.0.1` only;
 - network access and cloud AI are disabled by default;
 - personal data must never leave the machine unless the user explicitly enables the relevant feature;
+- cloud AI prompts contain only the current event text and generic rules; names, aliases, tags, emotion history, birth year, and other journal context are local-only;
 - this GitHub repository is public and must contain code, documentation, and synthetic fixtures only.
 
 ## Protected local data
@@ -58,7 +59,9 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Back up the real journal before any schema migration or destructive persistence change.
 - Existing JSON field names and stored offline data are compatibility boundaries.
 - Serialize mutations and reload the latest state inside the mutation critical section.
+- Keep `modifieLe` revisions strictly increasing, even for writes in the same millisecond, and check `X-Base-Modif` after reloading.
 - Use unique temporary files followed by atomic rename; never share one fixed temporary filename across concurrent writes.
+- Read and validate backup sources before rotation, preserve them until the atomic restore succeeds, and rotate only afterward.
 - Multi-entity workflows must be atomic from the caller’s perspective.
 - Propagate storage and server errors; never display success before durable persistence or server acceptance.
 

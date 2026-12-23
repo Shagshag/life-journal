@@ -9,8 +9,8 @@
  * - All data lives in ./data/journal.json (readable, exportable),
  *   ./data/attachments/ (attachments) and ./data/sauvegardes/ (daily copies).
  *   Secrets (API key, paired devices) are kept apart in ./data/prive/.
- * - Optional AI: Ollama (local, nothing leaves the PC) or Claude API (the
- *   event text is then sent to Anthropic). Disabled by default.
+ * - Optional AI: Ollama (local, nothing leaves the PC) or Claude API (only
+ *   the current event text and generic rules are sent to Anthropic). Disabled by default.
  *
  * Start:  node server.js   (or npm start)
  */
@@ -86,21 +86,54 @@ function loadJournal() {
   }
 }
 
+let mutationQueue = Promise.resolve();
+function serializeMutation(operation) {
+  const result = mutationQueue.then(operation);
+  // A failed operation is returned to its caller but must not block later ones.
+  mutationQueue = result.catch(() => {});
+  return result;
+}
+
+function uniqueTempPath(file) {
+  return `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+}
+
+function atomicWriteFile(file, data) {
+  const tmp = uniqueTempPath(file);
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmp, data, { flag: 'wx' });
+    fs.renameSync(tmp, file);
+    renamed = true;
+  } finally {
+    if (!renamed) { try { fs.unlinkSync(tmp); } catch { /* already absent */ } }
+  }
+}
+
 function todayStr() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
+function rotateBackups(preserve = []) {
+  const files = listBackups();
+  const keep = new Set(preserve.filter(Boolean));
+  // Pinned files count toward the limit; fill the remaining slots newest-first.
+  for (const f of files) {
+    if (keep.size >= MAX_BACKUPS) break;
+    keep.add(f.nom);
+  }
+  for (const f of files) if (!keep.has(f.nom)) fs.unlinkSync(path.join(BACKUP_DIR, f.nom));
+}
+
 // one copy per day, taken BEFORE the first modification of the day
-function dailyBackup(force) {
+function dailyBackup(force, preserve = []) {
   if (!fs.existsSync(JOURNAL_FILE)) return null;
-  const name = 'journal-' + todayStr() + (force ? '-' + new Date().toTimeString().slice(0, 8).replace(/:/g, '') : '') + '.json';
+  const name = 'journal-' + todayStr() + (force ? '-' + new Date().toTimeString().slice(0, 8).replace(/:/g, '') + '-' + crypto.randomBytes(4).toString('hex') : '') + '.json';
   const target = path.join(BACKUP_DIR, name);
   if (!force && fs.existsSync(target)) return null;
-  fs.copyFileSync(JOURNAL_FILE, target);
-  // keep the MAX_BACKUPS most recent ones
-  const files = listBackups();
-  for (const f of files.slice(MAX_BACKUPS)) fs.unlinkSync(path.join(BACKUP_DIR, f.nom));
+  atomicWriteFile(target, fs.readFileSync(JOURNAL_FILE));
+  rotateBackups([name, ...preserve]);
   return name;
 }
 // Response keys (nom, taille, date) are an API contract: do not rename.
@@ -114,9 +147,7 @@ function listBackups() {
 function saveJournal(journal) {
   dailyBackup(false);
   journal.version = 2;
-  const tmp = JOURNAL_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(journal, null, 2), 'utf8');
-  fs.renameSync(tmp, JOURNAL_FILE); // atomic
+  atomicWriteFile(JOURNAL_FILE, JSON.stringify(journal, null, 2));
 }
 
 function loadPrivate() {
@@ -124,13 +155,17 @@ function loadPrivate() {
   catch { return { cleApi: '', appareils: [] }; }
 }
 function savePrivate(p) {
-  const tmp = PRIVATE_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(p, null, 2), 'utf8');
-  fs.renameSync(tmp, PRIVATE_FILE);
+  atomicWriteFile(PRIVATE_FILE, JSON.stringify(p, null, 2));
 }
 
 function uid(prefix) {
   return prefix + '-' + crypto.randomBytes(6).toString('hex');
+}
+let lastModificationMs = 0;
+function modificationNow() {
+  // Revisions must differ even for multiple writes in the same millisecond.
+  lastModificationMs = Math.max(Date.now(), lastModificationMs + 1);
+  return new Date(lastModificationMs).toISOString();
 }
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -166,6 +201,39 @@ async function readJson(req) {
   return JSON.parse((await readBody(req)).toString('utf8') || '{}');
 }
 
+async function streamUpload(req, filePath, limit = 25 * 1024 * 1024) {
+  const tmp = uniqueTempPath(filePath);
+  let handle = null;
+  let closed = false;
+  let renamed = false;
+  let size = 0;
+  const close = async () => {
+    if (closed || !handle) return;
+    await handle.close();
+    closed = true;
+  };
+  try {
+    handle = await fs.promises.open(tmp, 'wx');
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > limit) throw new Error('body too large');
+      let offset = 0;
+      while (offset < chunk.length) {
+        const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset, null);
+        if (!bytesWritten) throw new Error('upload write failed');
+        offset += bytesWritten;
+      }
+    }
+    await close();
+    await fs.promises.rename(tmp, filePath);
+    renamed = true;
+    return size;
+  } finally {
+    await close().catch(() => {});
+    if (!renamed) await fs.promises.rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
 // Escape a server-controlled value before embedding it in HTML text or an
 // attribute value. Browsers unescape attribute values when parsing, so a
 // data-i18n key stays the exact catalog key. No value is ever interpolated
@@ -190,11 +258,21 @@ const MIME = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
+function isInsideDir(dir, target) {
+  const parent = path.resolve(dir);
+  const candidate = path.resolve(target);
+  return candidate === parent || candidate.startsWith(parent + path.sep);
+}
+
 function serveStatic(req, res, urlPath) {
-  let rel = decodeURIComponent(urlPath);
+  let rel;
+  try { rel = decodeURIComponent(urlPath); } catch {
+    return sendJson(res, 400, { error: 'URL invalide' });
+  }
+  if (rel.includes('\0')) return sendJson(res, 400, { error: 'URL invalide' });
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
-  if (!filePath.startsWith(PUBLIC_DIR)) {
+  if (!isInsideDir(PUBLIC_DIR, filePath)) {
     res.writeHead(403); res.end('interdit'); return;
   }
   fs.readFile(filePath, (err, data) => {
@@ -232,7 +310,8 @@ function generatePairingCode() {
 function readCookie(req, name) {
   const c = req.headers.cookie || '';
   const m = c.split(/;\s*/).find((x) => x.startsWith(name + '='));
-  return m ? decodeURIComponent(m.slice(name.length + 1)) : '';
+  if (!m) return '';
+  try { return decodeURIComponent(m.slice(name.length + 1)); } catch { return ''; }
 }
 // SameSite=Lax and not Strict: an app placed on the home screen (Firefox
 // Android in particular) is opened like a link from elsewhere, and a Strict
@@ -240,14 +319,20 @@ function readCookie(req, name) {
 // startup. Writes remain protected by validOrigin().
 const deviceCookie = (token) => `me_appareil=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86400}`;
 
-function authorizedDevice(req) {
+async function authorizedDevice(req) {
   const token = readCookie(req, 'me_appareil');
   if (!token) return null;
-  const privateData = loadPrivate();
   const h = sha256(token);
-  const device = privateData.appareils.find((a) => a.hash === h);
-  if (device && Date.now() - (device.vuMs || 0) > 3600000) { device.vu = new Date().toISOString(); device.vuMs = Date.now(); savePrivate(privateData); }
-  return device || null;
+  return serializeMutation(() => {
+    const privateData = loadPrivate();
+    const device = privateData.appareils.find((a) => a.hash === h);
+    if (device && Date.now() - (device.vuMs || 0) > 3600000) {
+      device.vu = new Date().toISOString();
+      device.vuMs = Date.now();
+      savePrivate(privateData);
+    }
+    return device || null;
+  });
 }
 
 // ---------- phone passphrase ----------
@@ -284,23 +369,27 @@ async function handlePassphrase(req, res, url, device) {
     return sendJson(res, 200, { ok: true });
   }
   // /api/acces/deverrouiller { jeton } — request key « jeton » is an API contract
-  const failure = passphraseFailures.get(device.id);
-  if (failure && failure.until > Date.now()) return sendJson(res, 429, { error: 'trop d’essais : réessayez dans 15 minutes' });
   const token = String((await readJson(req)).jeton || '');
   if (token.length < 32) return sendJson(res, 400, { error: 'jeton invalide' });
-  const privateData = loadPrivate();
-  const a = privateData.appareils.find((x) => x.id === device.id);
-  if (!a) return sendJson(res, 401, { error: 'appareil non appairé' });
-  const h = sha256(token);
-  if (!a.phrase) {
-    a.phrase = h; a.phraseLe = new Date().toISOString();
-    savePrivate(privateData);
-  } else if (!crypto.timingSafeEqual(Buffer.from(a.phrase, 'hex'), Buffer.from(h, 'hex'))) {
-    const n = (failure?.count || 0) + 1;
-    passphraseFailures.set(device.id, { count: n >= 10 ? 0 : n, until: n >= 10 ? Date.now() + 15 * 60 * 1000 : 0 });
-    return sendJson(res, 403, { error: 'le PC connaît une autre phrase pour ce téléphone' });
-  }
-  passphraseFailures.delete(device.id);
+  const outcome = await serializeMutation(() => {
+    const failure = passphraseFailures.get(device.id);
+    if (failure && failure.until > Date.now()) return { status: 429, payload: { error: 'trop d’essais : réessayez dans 15 minutes' } };
+    const privateData = loadPrivate();
+    const a = privateData.appareils.find((x) => x.id === device.id);
+    if (!a) return { status: 401, payload: { error: 'appareil non appairé' } };
+    const h = sha256(token);
+    if (!a.phrase) {
+      a.phrase = h; a.phraseLe = new Date().toISOString();
+      savePrivate(privateData);
+    } else if (!crypto.timingSafeEqual(Buffer.from(a.phrase, 'hex'), Buffer.from(h, 'hex'))) {
+      const n = (failure?.count || 0) + 1;
+      passphraseFailures.set(device.id, { count: n >= 10 ? 0 : n, until: n >= 10 ? Date.now() + 15 * 60 * 1000 : 0 });
+      return { status: 403, payload: { error: 'le PC connaît une autre phrase pour ce téléphone' } };
+    }
+    passphraseFailures.delete(device.id);
+    return {};
+  });
+  if (outcome.status) return sendJson(res, outcome.status, outcome.payload);
   const s = crypto.randomBytes(32).toString('base64url');
   sessions.set(sha256(s), { deviceId: device.id, lastActivityMs: Date.now() });
   res.setHeader('Set-Cookie', `me_session=${s}; HttpOnly; SameSite=Strict; Path=/`);
@@ -335,21 +424,27 @@ const CLOSED_PAGE = `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 async function handlePairing(req, res) {
   const body = new URLSearchParams((await readBody(req, 4096)).toString('utf8'));
   const code = (body.get('code') || '').trim();
-  const c = pairingCode;
-  const page = (msg) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(PAIRING_PAGE(msg)); };
-  if (!c || Date.now() > c.expiresAt) return page('Aucun code valide : générez-en un nouveau sur le PC.');
-  if (code !== c.code) {
-    c.attempts += 1;
-    if (c.attempts >= 5) pairingCode = null;
-    return page(c.attempts >= 5 ? 'Trop d’essais : générez un nouveau code sur le PC.' : 'Code incorrect.');
+  const outcome = await serializeMutation(() => {
+    const c = pairingCode;
+    if (!c || Date.now() > c.expiresAt) return { message: 'Aucun code valide : générez-en un nouveau sur le PC.' };
+    if (code !== c.code) {
+      c.attempts += 1;
+      if (c.attempts >= 5) pairingCode = null;
+      return { message: c.attempts >= 5 ? 'Trop d’essais : générez un nouveau code sur le PC.' : 'Code incorrect.' };
+    }
+    pairingCode = null;
+    const token = crypto.randomBytes(32).toString('base64url');
+    const privateData = loadPrivate();
+    privateData.appareils.push({ id: uid('app'), hash: sha256(token), nom: (body.get('nom') || 'téléphone').slice(0, 60), cree: new Date().toISOString(), vu: new Date().toISOString(), vuMs: Date.now() });
+    savePrivate(privateData);
+    return { token };
+  });
+  if (outcome.message) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(PAIRING_PAGE(outcome.message));
   }
-  pairingCode = null;
-  const token = crypto.randomBytes(32).toString('base64url');
-  const privateData = loadPrivate();
-  privateData.appareils.push({ id: uid('app'), hash: sha256(token), nom: (body.get('nom') || 'téléphone').slice(0, 60), cree: new Date().toISOString(), vu: new Date().toISOString(), vuMs: Date.now() });
-  savePrivate(privateData);
   res.writeHead(303, {
-    'Set-Cookie': deviceCookie(token),
+    'Set-Cookie': deviceCookie(outcome.token),
     Location: '/',
   });
   res.end();
@@ -398,10 +493,17 @@ function ageRules(year) {
   « au collège » → ${year + 11}-09-01 à ${year + 15}-06-30 ; « au lycée » → ${year + 15}-09-01 à ${year + 18}-06-30.`;
 }
 
-function buildAiPrompt(journal, text) {
-  const names = journal.persons.map((p) => p.nom + (p.alias ? ` (${p.alias})` : '')).join(', ') || 'aucune';
-  const tags = [...new Set(journal.events.flatMap((e) => e.tags || []))].join(', ') || 'aucun';
-  const emotionNames = [...new Set(journal.events.flatMap((e) => (e.emotions || []).map((x) => x.nom)))].join(', ') || 'aucune';
+function buildAiPrompt(journal, text, { includeJournalContext = true } = {}) {
+  // Cloud prompts must not disclose the journal: only the current text and
+  // generic rules are shared. Local Ollama keeps the richer matching context.
+  const names = includeJournalContext ? journal.persons.map((p) => p.nom + (p.alias ? ` (${p.alias})` : '')).join(', ') || 'aucune' : '';
+  const tags = includeJournalContext ? [...new Set(journal.events.flatMap((e) => e.tags || []))].join(', ') || 'aucun' : '';
+  const emotionNames = includeJournalContext ? [...new Set(journal.events.flatMap((e) => (e.emotions || []).map((x) => x.nom)))].join(', ') || 'aucune' : '';
+  const peopleRule = includeJournalContext
+    ? `réutilise exactement ces noms quand c'est la même personne : ${names}. Donne le nom seul, sans l'alias entre parenthèses. Sinon, le nom ou le rôle tel qu'écrit (« ma sœur »).`
+    : `utilise le nom ou le rôle tel qu'écrit dans le texte (« ma sœur »), sans chercher à identifier une personne du journal.`;
+  const emotionContext = includeJournalContext ? ` Réutilise de préférence : ${emotionNames}.` : '';
+  const tagContext = includeJournalContext ? ` Réutilise de préférence : ${tags}.` : '';
   const system = `Tu aides à remplir la fiche d'un journal de vie personnel, tenu pour préparer des séances de psychologie.
 À partir du texte d'un souvenir, tu proposes les champs structurés. Réponds en français.
 Règles :
@@ -410,11 +512,11 @@ Règles :
   Jour précis connu → « exacte » (debut = fin). Période floue → « approximative » avec un libellé repris du texte et des bornes
   qui l'encadrent (une saison = ses mois ; une fête = les jours autour ; une année seule = 1er janvier au 31 décembre).
   Aucun indice de date → « inconnue », champs vides.
-${ageRules(journal.reglages.anneeNaissance)}
-- Personnes : réutilise exactement ces noms quand c'est la même personne : ${names}. Donne le nom seul, sans l'alias entre parenthèses. Sinon, le nom ou le rôle tel qu'écrit (« ma sœur »).
+${ageRules(includeJournalContext ? journal.reglages.anneeNaissance : null)}
+- Personnes : ${peopleRule}
   N'ajoute pas de personnes que le texte ne mentionne pas.
-- Émotions : 1 à 4, intensité 1 à 10 selon le ton du texte. Réutilise de préférence : ${emotionNames}.
-- Tags : 1 à 4 thèmes courts en minuscules. Réutilise de préférence : ${tags}.
+- Émotions : 1 à 4, intensité 1 à 10 selon le ton du texte.${emotionContext}
+- Tags : 1 à 4 thèmes courts en minuscules.${tagContext}
 - Lieu : là où la scène s'est passée (pas une destination ni un projet). Lieu et contexte : courts (quelques mots).
 - Émotions : utilise des noms (« tristesse », pas « triste »).`;
   return { system, user: text };
@@ -488,9 +590,8 @@ const COLLECTIONS = {
 async function handleApi(req, res, url, local) {
   const p = url.pathname;
   const method = req.method;
-  const journal = loadJournal();
 
-  if (p === '/api/journal' && method === 'GET') return sendJson(res, 200, journal);
+  if (p === '/api/journal' && method === 'GET') return sendJson(res, 200, loadJournal());
 
   if (p === '/api/contexte' && method === 'GET') {
     return sendJson(res, 200, { local, portReseau: NETWORK_PORT });
@@ -500,44 +601,71 @@ async function handleApi(req, res, url, local) {
   let m = p.match(/^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/);
   if (m) {
     const [, coll, id] = m;
-    const list = journal[coll];
-    const now = new Date().toISOString();
     if (method === 'POST' && !id) {
       const body = await readJson(req);
-      // mood: only one per day, we replace it
-      if (coll === 'humeurs' && body.date) {
-        const i = list.findIndex((h) => h.date === body.date);
-        if (i !== -1) { list[i] = Object.assign({ id: list[i].id }, body, { modifieLe: now }); saveJournal(journal); return sendJson(res, 200, list[i]); }
-      }
-      // id already present: replayed send from a phone (lost response) → don't create a duplicate
-      if (body.id) {
-        const existing = list.find((e) => e.id === body.id);
-        if (existing) return sendJson(res, 200, existing);
-      }
-      const obj = Object.assign({ id: uid(COLLECTIONS[coll]) }, coll === 'persons' ? { alias: '', note: '' } : {}, body, { modifieLe: now });
-      if (coll === 'events' && !obj.creeLe) obj.creeLe = now;
-      list.push(obj);
-      saveJournal(journal);
-      return sendJson(res, 201, obj);
+      return serializeMutation(() => {
+        const journal = loadJournal();
+        const list = journal[coll];
+        const now = modificationNow();
+        if (body.id !== undefined && (typeof body.id !== 'string' || !/^[\w-]{1,64}$/.test(body.id))) {
+          return sendJson(res, 400, { error: 'identifiant invalide' });
+        }
+        // mood: only one per day, we replace it without changing its ID
+        if (coll === 'humeurs' && body.date) {
+          const i = list.findIndex((h) => h.date === body.date);
+          if (i !== -1) {
+            const base = req.headers['x-base-modif'];
+            if (base !== undefined && base !== (list[i].modifieLe || '-')) {
+              return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: list[i] });
+            }
+            list[i] = Object.assign({}, body, { id: list[i].id, modifieLe: now });
+            saveJournal(journal);
+            return sendJson(res, 200, list[i]);
+          }
+        }
+        // id already present: replayed send from a phone (lost response) → don't create a duplicate
+        if (body.id) {
+          const existing = list.find((e) => e.id === body.id);
+          if (existing) return sendJson(res, 200, existing);
+        }
+        const obj = Object.assign({ id: uid(COLLECTIONS[coll]) }, coll === 'persons' ? { alias: '', note: '' } : {}, body, { modifieLe: now });
+        if (coll === 'events' && !obj.creeLe) obj.creeLe = now;
+        list.push(obj);
+        saveJournal(journal);
+        return sendJson(res, 201, obj);
+      });
     }
+    if ((method === 'PUT' || method === 'DELETE') && id) {
+      const body = method === 'PUT' ? await readJson(req) : null;
+      return serializeMutation(() => {
+        const journal = loadJournal();
+        const list = journal[coll];
+        const idx = list.findIndex((e) => e.id === id);
+        if (idx === -1) return sendJson(res, 404, { error: 'élément introuvable' });
+        // Check the revision only after reloading the latest state in the queue.
+        const base = req.headers['x-base-modif'];
+        if (base !== undefined && base !== (list[idx].modifieLe || '-')) {
+          return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: list[idx] });
+        }
+        const now = modificationNow();
+        if (method === 'PUT') {
+          list[idx] = Object.assign({}, body, { id, modifieLe: now });
+          saveJournal(journal);
+          return sendJson(res, 200, list[idx]);
+        }
+        list.splice(idx, 1);
+        saveJournal(journal);
+        return sendJson(res, 200, { ok: true });
+      });
+    }
+    // Preserve the existing errors for unsupported methods on these routes.
+    const journal = loadJournal();
+    const list = journal[coll];
     const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return sendJson(res, 404, { error: 'élément introuvable' });
-    // Modification made offline: the phone indicates the version it had seen.
-    // If the element has changed since (on the PC), we refuse instead of overwriting.
     const base = req.headers['x-base-modif'];
     if (base !== undefined && base !== (list[idx].modifieLe || '-')) {
       return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: list[idx] });
-    }
-    if (method === 'PUT') {
-      const body = await readJson(req);
-      list[idx] = Object.assign({ id }, body, { modifieLe: now });
-      saveJournal(journal);
-      return sendJson(res, 200, list[idx]);
-    }
-    if (method === 'DELETE') {
-      list.splice(idx, 1);
-      saveJournal(journal);
-      return sendJson(res, 200, { ok: true });
     }
   }
 
@@ -546,16 +674,20 @@ async function handleApi(req, res, url, local) {
     const body = await readJson(req);
     if (!local) delete body.acces;
     if (!local && body.ia) delete body.ia.mode;
-    for (const [k, v] of Object.entries(body)) {
-      journal.reglages[k] = v && typeof v === 'object' && !Array.isArray(v) ? Object.assign({}, journal.reglages[k], v) : v;
-    }
-    saveJournal(journal);
-    if (local) updateNetworkServer(journal);
-    return sendJson(res, 200, journal.reglages);
+    return serializeMutation(() => {
+      const journal = loadJournal();
+      for (const [k, v] of Object.entries(body)) {
+        journal.reglages[k] = v && typeof v === 'object' && !Array.isArray(v) ? Object.assign({}, journal.reglages[k], v) : v;
+      }
+      saveJournal(journal);
+      if (local) updateNetworkServer(journal);
+      return sendJson(res, 200, journal.reglages);
+    });
   }
 
   // ----- AI -----
   if (p === '/api/ia/etat' && method === 'GET') {
+    const journal = loadJournal();
     const ollama = await ollamaStatus();
     // Response keys (disponible, modeles, cleConfiguree) are an API contract.
     return sendJson(res, 200, {
@@ -566,24 +698,30 @@ async function handleApi(req, res, url, local) {
   }
   if (p === '/api/ia/cle' && (method === 'PUT' || method === 'DELETE')) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    const privateData = loadPrivate();
-    privateData.cleApi = method === 'PUT' ? String((await readJson(req)).cle || '').trim() : '';
-    savePrivate(privateData);
-    return sendJson(res, 200, { ok: true });
+    const key = method === 'PUT' ? String((await readJson(req)).cle || '').trim() : '';
+    return serializeMutation(() => {
+      const privateData = loadPrivate();
+      privateData.cleApi = key;
+      savePrivate(privateData);
+      return sendJson(res, 200, { ok: true });
+    });
   }
   if (p === '/api/ia/completer' && method === 'POST') {
     // Request key « texte » and response keys « modele »/« resultat » are an API contract.
     const { texte: text } = await readJson(req);
     if (!text || !text.trim()) return sendJson(res, 400, { error: 'Écrivez d’abord un titre ou une description.' });
+    const journal = loadJournal();
     const ia = journal.reglages.ia;
-    const { system, user } = buildAiPrompt(journal, text.slice(0, 20000));
+    const content = text.slice(0, 20000);
     if (ia.mode === 'local') {
+      const { system, user } = buildAiPrompt(journal, content);
       let model = ia.modeleLocal;
       if (!model) model = (await ollamaStatus()).models[0];
       if (!model) return sendJson(res, 400, { error: 'Ollama n’est pas lancé ou aucun modèle n’est installé (voir Réglages).' });
       return sendJson(res, 200, { source: 'local', modele: model, resultat: await aiLocal(model, system, user) });
     }
     if (ia.mode === 'cloud') {
+      const { system, user } = buildAiPrompt(journal, content, { includeJournalContext: false });
       const key = loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY;
       if (!key) return sendJson(res, 400, { error: 'Aucune clé API Claude configurée (voir Réglages).' });
       const model = ia.modeleCloud || 'claude-opus-5-5';
@@ -596,24 +734,30 @@ async function handleApi(req, res, url, local) {
   if (p === '/api/sauvegardes' && method === 'GET') return sendJson(res, 200, listBackups());
   if (p === '/api/sauvegardes' && method === 'POST') {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    return sendJson(res, 201, { nom: dailyBackup(true) });
+    return serializeMutation(() => sendJson(res, 201, { nom: dailyBackup(true) }));
   }
   m = p.match(/^\/api\/sauvegardes\/(journal-[\w-]+\.json)\/restaurer$/);
   if (m && method === 'POST') {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    const src = path.join(BACKUP_DIR, m[1]);
-    if (!fs.existsSync(src)) return sendJson(res, 404, { error: 'sauvegarde introuvable' });
-    JSON.parse(fs.readFileSync(src, 'utf8')); // check that it is readable
-    const previousBackup = dailyBackup(true); // the current state is kept
-    fs.copyFileSync(src, JOURNAL_FILE);
-    return sendJson(res, 200, { ok: true, avant: previousBackup });
+    return serializeMutation(() => {
+      const src = path.join(BACKUP_DIR, m[1]);
+      if (!fs.existsSync(src)) return sendJson(res, 404, { error: 'sauvegarde introuvable' });
+      // Keep the source in memory and preserve it during the pre-restore rotation.
+      const contents = fs.readFileSync(src);
+      JSON.parse(contents.toString('utf8'));
+      const previousBackup = dailyBackup(true, [m[1]]);
+      atomicWriteFile(JOURNAL_FILE, contents);
+      rotateBackups([previousBackup, m[1]].filter(Boolean));
+      return sendJson(res, 200, { ok: true, avant: previousBackup });
+    });
   }
 
   // ----- phone access (from the PC only) -----
   if (p.startsWith('/api/acces')) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    const privateData = loadPrivate();
     if (p === '/api/acces' && method === 'GET') {
+      const journal = loadJournal();
+      const privateData = loadPrivate();
       // Response keys (reseau, actif, erreur, adresses, appareils, expire) are an API contract.
       return sendJson(res, 200, {
         reseau: journal.reglages.acces.reseau,
@@ -626,49 +770,66 @@ async function handleApi(req, res, url, local) {
       });
     }
     if (p === '/api/acces/code' && method === 'POST') {
-      const c = generatePairingCode();
-      return sendJson(res, 201, { code: c.code, expire: c.expiresAt });
+      return serializeMutation(() => {
+        const c = generatePairingCode();
+        return sendJson(res, 201, { code: c.code, expire: c.expiresAt });
+      });
     }
     m = p.match(/^\/api\/acces\/appareils(?:\/([\w-]+))?$/);
     if (m && method === 'DELETE') {
-      privateData.appareils = m[1] ? privateData.appareils.filter((a) => a.id !== m[1]) : [];
-      savePrivate(privateData);
-      for (const [k, e] of sessions) if (!privateData.appareils.some((a) => a.id === e.deviceId)) sessions.delete(k);
-      return sendJson(res, 200, { ok: true });
+      return serializeMutation(() => {
+        const privateData = loadPrivate();
+        privateData.appareils = m[1] ? privateData.appareils.filter((a) => a.id !== m[1]) : [];
+        savePrivate(privateData);
+        for (const [k, e] of sessions) if (!privateData.appareils.some((a) => a.id === e.deviceId)) sessions.delete(k);
+        return sendJson(res, 200, { ok: true });
+      });
     }
   }
 
   // POST /api/attachments?name=... — body = file bytes
   if (p === '/api/attachments' && method === 'POST') {
     const name = (url.searchParams.get('name') || 'fichier').replace(/[^\w.\-]+/g, '_');
-    const buf = await readBody(req);
     const id = uid('pj');
     const ext = path.extname(name);
     const stored = id + ext;
-    fs.writeFileSync(path.join(ATT_DIR, stored), buf);
-    return sendJson(res, 201, { id: stored, nom: name, taille: buf.length });
+    const size = await streamUpload(req, path.join(ATT_DIR, stored));
+    return sendJson(res, 201, { id: stored, nom: name, taille: size });
   }
 
   // GET /api/attachments/:file
   m = p.match(/^\/api\/attachments\/([\w.\-]+)$/);
   if (m && method === 'GET') {
     const filePath = path.normalize(path.join(ATT_DIR, m[1]));
-    if (!filePath.startsWith(ATT_DIR)) { res.writeHead(403); return res.end(); }
-    if (!fs.existsSync(filePath)) { res.writeHead(404); return res.end('introuvable'); }
+    if (!isInsideDir(ATT_DIR, filePath)) { res.writeHead(403); return res.end(); }
+    let stat;
+    try { stat = await fs.promises.stat(filePath); } catch { res.writeHead(404); return res.end('introuvable'); }
+    if (!stat.isFile()) { res.writeHead(404); return res.end('introuvable'); }
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': stat.size,
     });
-    return fs.createReadStream(filePath).pipe(res);
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+    res.on('close', () => stream.destroy());
+    return;
   }
 
   // GET /api/export.json — full export of the data file
   if (p === '/api/export.json' && method === 'GET') {
+    let data;
+    try { data = await fs.promises.readFile(JOURNAL_FILE); } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+      data = Buffer.from(JSON.stringify(loadJournal(), null, 2));
+    }
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Disposition': 'attachment; filename="journal-complet.json"',
+      'Content-Length': data.length,
       'Cache-Control': 'no-store',
     });
-    return res.end(fs.readFileSync(JOURNAL_FILE, 'utf8'));
+    return res.end(data);
   }
 
   sendJson(res, 404, { error: 'route inconnue' });
@@ -683,8 +844,11 @@ function validOrigin(req) {
   try { return new URL(o).host === req.headers.host; } catch { return false; }
 }
 
-function handleRequest(req, res, local) {
-  const url = new URL(req.url, 'http://localhost');
+async function handleRequest(req, res, local) {
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch {
+    return sendJson(res, 400, { error: 'URL invalide' });
+  }
   if (local) {
     // anti « DNS rebinding »: on the local port, only the local host is accepted
     const h = (req.headers.host || '').replace(/:\d+$/, '');
@@ -698,7 +862,7 @@ function handleRequest(req, res, local) {
     if (url.pathname === '/appairer' && req.method === 'POST') {
       return handlePairing(req, res).catch(() => { res.writeHead(500); res.end(); });
     }
-    const device = authorizedDevice(req);
+    const device = await authorizedDevice(req);
     if (device) {
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/acces/deverrouiller' || url.pathname === '/api/acces/verrouiller') {
@@ -721,7 +885,7 @@ function handleRequest(req, res, local) {
   }
   if (!validOrigin(req)) { res.writeHead(403); return res.end('origine refusée'); }
   if (url.pathname.startsWith('/api/')) {
-    handleApi(req, res, url, local).catch((e) => {
+    await handleApi(req, res, url, local).catch((e) => {
       sendJson(res, e.message === 'body too large' ? 413 : 500, { error: String(e.message || e) });
     });
   } else {
@@ -729,7 +893,20 @@ function handleRequest(req, res, local) {
   }
 }
 
-const server = http.createServer((req, res) => handleRequest(req, res, true));
+function onRequest(req, res, local) {
+  req.on('error', () => res.destroy());
+  res.on('error', () => {}); // response errors are also handled by the stream callbacks
+  handleRequest(req, res, local).catch((e) => {
+    if (res.headersSent) { res.end(); return; }
+    sendJson(res, 500, { error: String(e.message || e) });
+  });
+}
+function onClientError(error, socket) {
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+}
+
+const server = http.createServer((req, res) => onRequest(req, res, true));
+server.on('clientError', onClientError);
 
 let networkServer = null;
 let networkError = '';
@@ -737,7 +914,8 @@ function updateNetworkServer(journal) {
   const desired = !!journal.reglages.acces.reseau;
   if (desired && !networkServer) {
     networkError = '';
-    const s = http.createServer((req, res) => handleRequest(req, res, false));
+    const s = http.createServer((req, res) => onRequest(req, res, false));
+    s.on('clientError', onClientError);
     s.on('error', (e) => { networkError = e.message; networkServer = null; console.error('  Accès réseau : ' + e.message); });
     s.listen(NETWORK_PORT, '0.0.0.0', () => {
       networkServer = s;
