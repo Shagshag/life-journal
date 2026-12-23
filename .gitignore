@@ -1,0 +1,20 @@
+# Local application data, backups, attachments, and secrets
+data/
+
+# Local archives and editor/agent configuration
+_sauvegarde-interface-avant-refonte/
+.claude/
+.vibe/
+
+# Dependencies and generated files
+node_modules/
+coverage/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Local environment files
+.env
+.env.*
+!.env.example

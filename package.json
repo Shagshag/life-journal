@@ -1,0 +1,9 @@
+{
+  "name": "mes-evenements",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Journal de vie local pour préparer des séances de psychologie. Aucune donnée ne quitte la machine.",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
