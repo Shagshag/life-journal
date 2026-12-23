@@ -196,6 +196,25 @@ test('French and English catalogs have identical keys and placeholders', () => {
   }
 });
 
+test('persisted date label paths use language-independent formatting', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  const presets = source.slice(source.indexOf('const PRESETS'), source.indexOf('function updateDateField'));
+  assert.doesNotMatch(presets, /label:\s*translate\(/);
+  assert.ok(presets.includes('label: `été ${a}`'));
+  assert.ok(presets.includes("label: 'enfance'"));
+
+  const readDate = source.slice(source.indexOf('function readDate(prefix)'), source.indexOf("const start = readDate('debut')"));
+  assert.doesNotMatch(readDate, /fmtPretty\(/);
+  assert.ok(readDate.includes('label: fmtPrettyFR(dateValue)'));
+  assert.ok(readDate.includes('fmtPrettyFR(inf)'));
+  assert.ok(readDate.includes('fmtPrettyFR(sup)'));
+
+  const quickEntry = source.slice(source.indexOf('function readQuickEntry()'), source.indexOf("$('form-rapide').addEventListener"));
+  assert.doesNotMatch(quickEntry, /label:\s*(?:fmtPretty|translate)\(/);
+  assert.ok(quickEntry.includes('label: fmtPrettyFR(date)'));
+  assert.ok(quickEntry.includes('label: `vers ${year}`'));
+});
+
 test('timeline month labels are consistent in English', () => {
   const abbreviatedToFull = {
     'janv.': 'janvier', 'févr.': 'février', mars: 'mars', 'avr.': 'avril',

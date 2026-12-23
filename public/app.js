@@ -108,12 +108,16 @@ function fmtISO(ms) {
   const d = new Date(ms);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
-function fmtPretty(s) { // "2019-06-15" -> "15 juin 2019"
+const MONTH_NAMES_FR = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
+function formatPretty(s, months) {
   if (!s) return '';
-  const months = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'].map((month) => translate(month));
   const [y, m, d] = s.split('-').map(Number);
   return d + ' ' + months[m - 1] + ' ' + y;
 }
+// Persisted labels remain French and independent of the browser language.
+function fmtPrettyFR(s) { return formatPretty(s, MONTH_NAMES_FR); }
+// Display-only dates follow the UI language.
+function fmtPretty(s) { return formatPretty(s, MONTH_NAMES_FR.map((month) => translate(month))); }
 function decade(ms) { return Math.floor(new Date(ms).getFullYear() / 10) * 10; }
 
 function evSpan(ev) { // {inf, sup, known}
@@ -440,14 +444,15 @@ const TRAPS = [
 const TRAP_LABELS = Object.fromEntries(TRAPS.map(([k, l]) => [k, l]));
 
 // Keys are data-preset attribute values (DOM contract): do not rename.
+// Labels are persisted, so they stay French regardless of the UI language.
 const PRESETS = {
-  ete: a => ({ label: translate("été {{year}}", { year: a }), inf: `${a}-06-01`, sup: `${a}-09-30` }),
-  hiver: a => ({ label: translate("hiver {{year}}", { year: a }), inf: `${a}-12-01`, sup: `${Number(a) + 1}-02-28` }),
-  printemps: a => ({ label: translate("printemps {{year}}", { year: a }), inf: `${a}-03-01`, sup: `${a}-05-31` }),
-  automne: a => ({ label: translate("automne {{year}}", { year: a }), inf: `${a}-09-01`, sup: `${a}-11-30` }),
-  vers: a => ({ label: translate("vers {{year}}", { year: a }), inf: `${a}-01-01`, sup: `${a}-12-31` }),
-  avant: a => ({ label: translate("avant {{year}}", { year: a }), inf: '1900-01-01', sup: `${a}-12-31` }),
-  enfance: () => ({ label: translate("enfance"), inf: '1975-01-01', sup: '2005-12-31' }),
+  ete: a => ({ label: `été ${a}`, inf: `${a}-06-01`, sup: `${a}-09-30` }),
+  hiver: a => ({ label: `hiver ${a}`, inf: `${a}-12-01`, sup: `${Number(a) + 1}-02-28` }),
+  printemps: a => ({ label: `printemps ${a}`, inf: `${a}-03-01`, sup: `${a}-05-31` }),
+  automne: a => ({ label: `automne ${a}`, inf: `${a}-09-01`, sup: `${a}-11-30` }),
+  vers: a => ({ label: `vers ${a}`, inf: `${a}-01-01`, sup: `${a}-12-31` }),
+  avant: a => ({ label: `avant ${a}`, inf: '1900-01-01', sup: `${a}-12-31` }),
+  enfance: () => ({ label: 'enfance', inf: '1975-01-01', sup: '2005-12-31' }),
 };
 
 function updateDateField(box) {
@@ -689,7 +694,7 @@ function initEventForm(host, ev, prefilled) {
       let sup = form.querySelector(`[name="${prefix}-borneSup"]`).value || null;
       if (precision === ONGOING) return { precision, valeur: '', label: 'en cours', borneInf: null, borneSup: null };
       if (precision === 'inconnue' || (precision === 'exacte' && !dateValue)) return null;
-      if (precision === 'exacte') return { precision, valeur: dateValue, label: fmtPretty(dateValue), borneInf: dateValue, borneSup: dateValue };
+      if (precision === 'exacte') return { precision, valeur: dateValue, label: fmtPrettyFR(dateValue), borneInf: dateValue, borneSup: dateValue };
       // missing bounds: deduced from a year written in the label (« vers 2015 »)
       if (!inf && !sup) {
         const m = label.match(/\b(1[89]\d\d|20\d\d)\b/);
@@ -699,7 +704,7 @@ function initEventForm(host, ev, prefilled) {
       if (sup && !inf) inf = sup;
       if (inf && sup && inf > sup) [inf, sup] = [sup, inf];
       if (!inf && !label) return null;
-      return { precision, valeur: dateValue, label: label || (inf && sup ? `${fmtPretty(inf)} – ${fmtPretty(sup)}` : ''), borneInf: inf, borneSup: sup };
+      return { precision, valeur: dateValue, label: label || (inf && sup ? `${fmtPrettyFR(inf)} – ${fmtPrettyFR(sup)}` : ''), borneInf: inf, borneSup: sup };
     }
     const start = readDate('debut') || { precision: 'inconnue', valeur: '', label: 'date inconnue', borneInf: null, borneSup: null };
     if (start.precision !== 'inconnue' && !start.borneInf) {
@@ -917,9 +922,9 @@ function renderQuickEntry() {
       if (p) personIds.push(p.id); else newPersons.push(name);
     }
     const start = date
-      ? { precision: 'exacte', valeur: date, label: fmtPretty(date), borneInf: date, borneSup: date }
+      ? { precision: 'exacte', valeur: date, label: fmtPrettyFR(date), borneInf: date, borneSup: date }
       : /^\d{4}$/.test(year)
-        ? { precision: 'approximative', valeur: '', label: translate("vers {{year}}", { year }), borneInf: `${year}-01-01`, borneSup: `${year}-12-31` }
+        ? { precision: 'approximative', valeur: '', label: `vers ${year}`, borneInf: `${year}-01-01`, borneSup: `${year}-12-31` }
         : { precision: 'inconnue', valeur: '', label: 'date inconnue', borneInf: null, borneSup: null };
     return {
       titre: $('q-titre').value.trim(), description: '', debut: start, fin: null, personnes: personIds, newPersons,
@@ -979,9 +984,9 @@ function renderLatest() {
 function renderSearch() {
   const f = state.filters;
   const opts = (empty, list, current, val = x => x, lib = x => x) =>
-    `<option value="">${empty}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
+    `<option value="">${esc(empty)}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
   app.innerHTML = `
-  <div class="entete-vue"><h2>Recherche</h2><span class="muted" id="rf-count"></span></div>
+  <div class="entete-vue"><h2>${esc(translate("Recherche"))}</h2><span class="muted" id="rf-count"></span></div>
   <div class="panneau">
     <div class="barre-filtres">
       <input type="search" id="rf-q" value="${esc(f.q)}" placeholder="${esc(translate("Rechercher dans les titres, descriptions, lieux, tags, personnes…"))}" aria-label="${esc(translate("Recherche texte"))}">
@@ -1031,7 +1036,7 @@ function renderSearch() {
 function renderPersons() {
   const ps = sortedPersons();
   app.innerHTML = `
-  <div class="entete-vue"><h2>Personnes</h2><span class="muted">${esc(translate("{{count}} personne(s)", { count: ps.length }))}</span></div>
+  <div class="entete-vue"><h2>${esc(translate("Personnes"))}</h2><span class="muted">${esc(translate("{{count}} personne(s)", { count: ps.length }))}</span></div>
   <form class="panneau" id="np-form" autocomplete="off">
     <div class="ligne" style="align-items:flex-end">
       <div><label for="np-nom">${esc(translate("Nom"))}</label><input type="text" id="np-nom" placeholder="${esc(translate("Nom de la nouvelle personne"))}"></div>
@@ -1185,7 +1190,7 @@ function renderCrossRefs() {
   }
 
   app.innerHTML = `
-  <div class="entete-vue"><h2>Recoupements</h2><span class="muted">${esc(translate("Cliquez sur un chiffre ou une ligne pour voir les événements correspondants."))}</span></div>
+  <div class="entete-vue"><h2>${esc(translate("Recoupements"))}</h2><span class="muted">${esc(translate("Cliquez sur un chiffre ou une ligne pour voir les événements correspondants."))}</span></div>
   <div class="panneau"><h3 style="margin-top:0">${esc(translate("Matrice tag × personne (nombre d’événements communs)"))}</h3>
     ${tags.length && persons.length ? `<div class="defilement-x">${matrix}</div>` : `<p class="muted">${esc(translate("Pas assez de données."))}</p>`}</div>
   <div class="ligne" style="align-items:flex-start">
@@ -1224,7 +1229,7 @@ function renderExport() {
   const results = state.journal.events.filter(ev => passesFilters(ev, f));
   const filterDesc = describeFilters(f);
   app.innerHTML = `
-  <div class="entete-vue"><h2>Export</h2></div>
+  <div class="entete-vue"><h2>${esc(translate("Export"))}</h2></div>
   <div class="panneau">
     <h3 style="margin-top:0">${esc(translate("Préparer la séance"))}</h3>
     <p style="margin:0">${esc(translate("{{count}} événement(s) sélectionné(s) —", { count: results.length }))}

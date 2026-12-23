@@ -81,14 +81,14 @@ function renderTimeline() {
   const $ = (id) => document.getElementById(id);
   const fillSelects = () => {
     const opts = (empty, list, current, val = x => x, lib = x => x) =>
-      `<option value="">${empty}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
+      `<option value="">${esc(empty)}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
     const alpha = (l) => [...l].sort((a, b) => a.localeCompare(b, getCurrentLanguage()));
-    $('f-pers').innerHTML = opts(esc(translate('Toutes les personnes')), sortedPersons(), f.fPerson, p => p.id, p => p.nom);
-    $('f-tag').innerHTML = opts(esc(translate('Tous les tags')), alpha(allTags()), f.fTag);
-    $('f-emo').innerHTML = opts(esc(translate('Toutes les émotions')), alpha(allEmotions()), f.fEmotion);
-    $('f-prec').innerHTML = opts(esc(translate('Toutes les précisions')), PRECISION_VALUES, f.fPrecision, x => x, x => PRECISION_LABELS[x]);
-    $('f-statut').innerHTML = opts(esc(translate('En cours ou non')), STATUSES, f.fStatus, x => x[0], x => x[1]);
-    $('f-courbe-emo').innerHTML = opts(esc(translate('5 émotions principales')), alpha(allEmotions()), f.curveEmotion);
+    $('f-pers').innerHTML = opts(translate('Toutes les personnes'), sortedPersons(), f.fPerson, p => p.id, p => p.nom);
+    $('f-tag').innerHTML = opts(translate('Tous les tags'), alpha(allTags()), f.fTag);
+    $('f-emo').innerHTML = opts(translate('Toutes les émotions'), alpha(allEmotions()), f.fEmotion);
+    $('f-prec').innerHTML = opts(translate('Toutes les précisions'), PRECISION_VALUES, f.fPrecision, x => x, x => PRECISION_LABELS[x]);
+    $('f-statut').innerHTML = opts(translate('En cours ou non'), STATUSES, f.fStatus, x => x[0], x => x[1]);
+    $('f-courbe-emo').innerHTML = opts(translate('5 émotions principales'), alpha(allEmotions()), f.curveEmotion);
   };
   fillSelects();
 

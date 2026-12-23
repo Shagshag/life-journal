@@ -153,10 +153,10 @@ const routes = [
   ['', ['Saisie rapide', 'Comment ça va aujourd’hui ?', 'Besoin d’une idée ?'], ['Quick entry', 'How are you today?', 'Need an idea?']],
   ['#/frise', ['Frise chronologique', 'Réinitialiser les filtres'], ['Timeline', 'Reset filters']],
   ['#/seances', ['Prochaine séance', 'Ordre du jour', 'Historique'], ['Next session', 'Agenda', 'History']],
-  ['#/recherche', ['Rechercher dans les titres, descriptions, lieux, tags, personnes…', 'Exporter cette sélection →'], ['Search titles, descriptions, locations, tags, people…', 'Export this selection →']],
-  ['#/personnes', ['Nom de la nouvelle personne', 'Aucune personne enregistrée.'], ['New person’s name', 'No people saved.']],
-  ['#/recoupements', ['Matrice tag × personne (nombre d’événements communs)', 'Co-occurrences fréquentes : personne + émotion'], ['Tag × person matrix (number of shared events)', 'Frequent co-occurrences: person + emotion']],
-  ['#/export', ['Sauvegarde complète', 'Télécharger le JSON complet', '[exacte]'], ['Full backup', 'Download full JSON', '[exact]']],
+  ['#/recherche', ['<h2>Recherche</h2>', 'Rechercher dans les titres, descriptions, lieux, tags, personnes…', 'Exporter cette sélection →'], ['<h2>Search</h2>', 'Search titles, descriptions, locations, tags, people…', 'Export this selection →']],
+  ['#/personnes', ['<h2>Personnes</h2>', 'Nom de la nouvelle personne', 'Aucune personne enregistrée.'], ['<h2>People</h2>', 'New person’s name', 'No people saved.']],
+  ['#/recoupements', ['<h2>Recoupements</h2>', 'Matrice tag × personne (nombre d’événements communs)', 'Co-occurrences fréquentes : personne + émotion'], ['<h2>Cross-references</h2>', 'Tag × person matrix (number of shared events)', 'Frequent co-occurrences: person + emotion']],
+  ['#/export', ['<h2>Export</h2>', 'Sauvegarde complète', 'Télécharger le JSON complet', '[exacte]'], ['<h2>Export</h2>', 'Full backup', 'Download full JSON', '[exact]']],
   ['#/reglages', ['Assistant IA', 'Sauvegardes automatiques'], ['AI assistant', 'Automatic backups']],
   ['#/personne/pers-1', ['← Toutes les personnes', 'Enregistrer la fiche'], ['← All people', 'Save record']],
 ];
@@ -164,6 +164,11 @@ const routes = [
 async function checkLanguage(language) {
   const app = createApp(language);
   const english = language.startsWith('en');
+  assert.equal(vm.runInContext('fmtPrettyFR("2019-06-15")', app.context), '15 juin 2019');
+  assert.equal(vm.runInContext('fmtPretty("2019-06-15")', app.context), english ? '15 June 2019' : '15 juin 2019');
+  assert.equal(vm.runInContext('PRESETS.ete(2019).label', app.context), 'été 2019');
+  assert.equal(vm.runInContext('PRESETS.vers(2015).label', app.context), 'vers 2015');
+  assert.equal(vm.runInContext('PRESETS.enfance().label', app.context), 'enfance');
   const results = {};
   for (const [route, frenchExpected, englishExpected] of routes) {
     app.context.location.hash = route;

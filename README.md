@@ -59,7 +59,7 @@ Par défaut, le serveur n’écoute que sur `127.0.0.1` et aucune donnée n’es
 
 L’interface est disponible en **français** et en **anglais**. Elle suit `navigator.languages` puis `navigator.language`, avec repli sur le français ; les formats de date et les tris sensibles à la langue utilisent la même langue. Un changement de langue du navigateur recharge l’interface.
 
-Le catalogue commun est dans `public/i18n.js` : les clés sont les textes sources français et les valeurs anglaises utilisent des paramètres `{{nom}}` pour les contenus dynamiques. Les pages d’appairage et d’accès désactivé chargent ce même catalogue. Les données saisies par l’utilisateur, les noms de personnes, les événements et les valeurs persistées ne sont jamais traduits.
+Le catalogue commun est dans `public/i18n.js` : les clés sont les textes sources français et les valeurs anglaises utilisent des paramètres `{{nom}}` pour les contenus dynamiques. Les pages d’appairage et d’accès désactivé chargent ce même catalogue. Les données saisies par l’utilisateur, les noms de personnes, les événements et les valeurs persistées ne sont jamais traduits. En particulier, les libellés de dates enregistrés restent en français quelle que soit la langue utilisée lors de la saisie ; les dates générées uniquement pour l’affichage suivent, elles, la langue de l’interface.
 
 ## Structure du projet
 
