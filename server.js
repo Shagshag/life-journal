@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 /**
- * mes-evenements — serveur local, AUCUNE dépendance.
+ * mes-evenements — local server, NO dependencies.
  *
- * - Écoute sur 127.0.0.1 (ce PC uniquement).
- * - Accès téléphone (facultatif, désactivé par défaut) : un second port s'ouvre
- *   sur le réseau local / Tailscale, et chaque appareil doit être appairé avec
- *   un code à usage unique affiché sur le PC.
- * - Toutes les données vivent dans ./data/journal.json (lisible, exportable),
- *   ./data/attachments/ (pièces jointes) et ./data/sauvegardes/ (copies quotidiennes).
- *   Les secrets (clé API, appareils appairés) sont à part dans ./data/prive/.
- * - IA facultative : Ollama (local, rien ne sort du PC) ou API Claude (le texte
- *   de l'événement est alors envoyé à Anthropic). Désactivée par défaut.
+ * - Listens on 127.0.0.1 (this PC only).
+ * - Phone access (optional, disabled by default): a second port opens
+ *   on the local network / Tailscale, and each device must be paired with
+ *   a one-time code displayed on the PC.
+ * - All data lives in ./data/journal.json (readable, exportable),
+ *   ./data/attachments/ (attachments) and ./data/sauvegardes/ (daily copies).
+ *   Secrets (API key, paired devices) are kept apart in ./data/prive/.
+ * - Optional AI: Ollama (local, nothing leaves the PC) or Claude API (the
+ *   event text is then sent to Anthropic). Disabled by default.
  *
- * Démarrage :  node server.js   (ou npm start)
+ * Start:  node server.js   (or npm start)
  */
 'use strict';
 
@@ -27,20 +27,20 @@ const DATA_DIR = process.env.JOURNAL_DATA_DIR || path.join(ROOT, 'data');
 const JOURNAL_FILE = path.join(DATA_DIR, 'journal.json');
 const ATT_DIR = path.join(DATA_DIR, 'attachments');
 const BACKUP_DIR = path.join(DATA_DIR, 'sauvegardes');
-const PRIVE_DIR = path.join(DATA_DIR, 'prive');
-const PRIVE_FILE = path.join(PRIVE_DIR, 'prive.json');
+const PRIVATE_DIR = path.join(DATA_DIR, 'prive');
+const PRIVATE_FILE = path.join(PRIVATE_DIR, 'prive.json');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4317);
-const PORT_RESEAU = Number(process.env.PORT_RESEAU || PORT + 10);
-const NB_SAUVEGARDES = 30;
+const NETWORK_PORT = Number(process.env.PORT_RESEAU || PORT + 10);
+const MAX_BACKUPS = 30;
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
 
-for (const d of [DATA_DIR, ATT_DIR, BACKUP_DIR, PRIVE_DIR]) fs.mkdirSync(d, { recursive: true });
+for (const d of [DATA_DIR, ATT_DIR, BACKUP_DIR, PRIVATE_DIR]) fs.mkdirSync(d, { recursive: true });
 
-// ---------- persistance ----------
+// ---------- persistence ----------
 
-const QUESTIONS_DEFAUT = [
+const DEFAULT_QUESTIONS = [
   'Un souvenir avec ton père ou ta mère dont tu n’as jamais parlé ?',
   'Une fois où tu as évité un conflit. Qu’est-ce qui t’a retenu ?',
   'Quand t’es-tu senti vraiment fier de toi pour la dernière fois ?',
@@ -63,77 +63,77 @@ const QUESTIONS_DEFAUT = [
   'Une situation où tu t’es senti injustement traité ?',
 ];
 
-function journalVide() {
+function emptyJournal() {
   return { version: 2, persons: [], events: [], seances: [], chapitres: [], humeurs: [], reglages: {} };
 }
-function completer(j) {
+function applyDefaults(j) {
   for (const k of ['persons', 'events', 'seances', 'chapitres', 'humeurs']) if (!Array.isArray(j[k])) j[k] = [];
   j.reglages = j.reglages && typeof j.reglages === 'object' ? j.reglages : {};
   const r = j.reglages;
   r.ia = Object.assign({ mode: 'off', modeleLocal: '', modeleCloud: 'claude-opus-5-5' }, r.ia);
-  if (!Array.isArray(r.questions) || !r.questions.length) r.questions = QUESTIONS_DEFAUT.slice();
+  if (!Array.isArray(r.questions) || !r.questions.length) r.questions = DEFAULT_QUESTIONS.slice();
   r.acces = Object.assign({ reseau: false }, r.acces);
   if (!('prochaineSeance' in r)) r.prochaineSeance = '';
-  if (!('anneeNaissance' in r)) r.anneeNaissance = null; // sert à dater « quand j'avais 8 ans »
+  if (!('anneeNaissance' in r)) r.anneeNaissance = null; // used to date « quand j'avais 8 ans »
   return j;
 }
 function loadJournal() {
   try {
-    return completer(JSON.parse(fs.readFileSync(JOURNAL_FILE, 'utf8')));
+    return applyDefaults(JSON.parse(fs.readFileSync(JOURNAL_FILE, 'utf8')));
   } catch (e) {
     if (fs.existsSync(JOURNAL_FILE)) throw new Error('journal.json illisible : ' + e.message + ' (voir data/sauvegardes/)');
-    return completer(journalVide());
+    return applyDefaults(emptyJournal());
   }
 }
 
-function dateDuJour() {
+function todayStr() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
-// une copie par jour, prise AVANT la première modification de la journée
-function sauvegardeDuJour(force) {
+// one copy per day, taken BEFORE the first modification of the day
+function dailyBackup(force) {
   if (!fs.existsSync(JOURNAL_FILE)) return null;
-  const nom = 'journal-' + dateDuJour() + (force ? '-' + new Date().toTimeString().slice(0, 8).replace(/:/g, '') : '') + '.json';
-  const cible = path.join(BACKUP_DIR, nom);
-  if (!force && fs.existsSync(cible)) return null;
-  fs.copyFileSync(JOURNAL_FILE, cible);
-  // on garde les NB_SAUVEGARDES plus récentes
-  const fichiers = listeSauvegardes();
-  for (const f of fichiers.slice(NB_SAUVEGARDES)) fs.unlinkSync(path.join(BACKUP_DIR, f.nom));
-  return nom;
+  const name = 'journal-' + todayStr() + (force ? '-' + new Date().toTimeString().slice(0, 8).replace(/:/g, '') : '') + '.json';
+  const target = path.join(BACKUP_DIR, name);
+  if (!force && fs.existsSync(target)) return null;
+  fs.copyFileSync(JOURNAL_FILE, target);
+  // keep the MAX_BACKUPS most recent ones
+  const files = listBackups();
+  for (const f of files.slice(MAX_BACKUPS)) fs.unlinkSync(path.join(BACKUP_DIR, f.name));
+  return name;
 }
-function listeSauvegardes() {
+function listBackups() {
   return fs.readdirSync(BACKUP_DIR)
     .filter((f) => /^journal-.*\.json$/.test(f))
-    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { nom: f, taille: st.size, date: st.mtime.toISOString() }; })
+    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { name: f, size: st.size, date: st.mtime.toISOString() }; })
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
 function saveJournal(journal) {
-  sauvegardeDuJour(false);
+  dailyBackup(false);
   journal.version = 2;
   const tmp = JOURNAL_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(journal, null, 2), 'utf8');
-  fs.renameSync(tmp, JOURNAL_FILE); // atomique
+  fs.renameSync(tmp, JOURNAL_FILE); // atomic
 }
 
-function loadPrive() {
-  try { return Object.assign({ cleApi: '', appareils: [] }, JSON.parse(fs.readFileSync(PRIVE_FILE, 'utf8'))); }
+function loadPrivate() {
+  try { return Object.assign({ cleApi: '', appareils: [] }, JSON.parse(fs.readFileSync(PRIVATE_FILE, 'utf8'))); }
   catch { return { cleApi: '', appareils: [] }; }
 }
-function savePrive(p) {
-  const tmp = PRIVE_FILE + '.tmp';
+function savePrivate(p) {
+  const tmp = PRIVATE_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(p, null, 2), 'utf8');
-  fs.renameSync(tmp, PRIVE_FILE);
+  fs.renameSync(tmp, PRIVATE_FILE);
 }
 
 function uid(prefix) {
   return prefix + '-' + crypto.randomBytes(6).toString('hex');
 }
-const hacher = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-// ---------- helpers HTTP ----------
+// ---------- HTTP helpers ----------
 
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -199,107 +199,107 @@ function serveStatic(req, res, urlPath) {
   });
 }
 
-// ---------- réseau / appareils ----------
+// ---------- network / devices ----------
 
-function adressesReseau() {
+function networkAddresses() {
   const out = [];
-  for (const [nom, liste] of Object.entries(os.networkInterfaces())) {
-    if (/^(vEthernet|VirtualBox|VMware|docker|br-|veth|Loopback)/i.test(nom)) continue;
-    for (const a of liste || []) {
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (/^(vEthernet|VirtualBox|VMware|docker|br-|veth|Loopback)/i.test(name)) continue;
+    for (const a of list || []) {
       if (a.family !== 'IPv4' || a.internal) continue;
       const [x, y] = a.address.split('.').map(Number);
       const tailscale = x === 100 && y >= 64 && y <= 127;
-      out.push({ ip: a.address, interface: nom, type: tailscale || /tailscale/i.test(nom) ? 'tailscale' : 'local' });
+      out.push({ ip: a.address, interface: name, type: tailscale || /tailscale/i.test(name) ? 'tailscale' : 'local' });
     }
   }
   return out;
 }
 
-// code d'appairage : 6 chiffres, 10 minutes, 5 essais
-let codeAppairage = null; // { code, expire, essais }
-function nouveauCode() {
-  codeAppairage = { code: String(crypto.randomInt(0, 1e6)).padStart(6, '0'), expire: Date.now() + 10 * 60000, essais: 0 };
-  return codeAppairage;
+// pairing code: 6 digits, 10 minutes, 5 attempts
+let pairingCode = null; // { code, expiresAt, attempts }
+function generatePairingCode() {
+  pairingCode = { code: String(crypto.randomInt(0, 1e6)).padStart(6, '0'), expiresAt: Date.now() + 10 * 60000, attempts: 0 };
+  return pairingCode;
 }
-function lireCookie(req, nom) {
+function readCookie(req, name) {
   const c = req.headers.cookie || '';
-  const m = c.split(/;\s*/).find((x) => x.startsWith(nom + '='));
-  return m ? decodeURIComponent(m.slice(nom.length + 1)) : '';
+  const m = c.split(/;\s*/).find((x) => x.startsWith(name + '='));
+  return m ? decodeURIComponent(m.slice(name.length + 1)) : '';
 }
-// SameSite=Lax et non Strict : une appli posée sur l'écran d'accueil (Firefox
-// Android notamment) est ouverte comme un lien venu d'ailleurs, et un cookie
-// Strict n'est alors pas envoyé → le téléphone redemandait un code à chaque
-// démarrage. Les écritures restent protégées par origineValide().
-const cookieAppareil = (jeton) => `me_appareil=${jeton}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86400}`;
+// SameSite=Lax and not Strict: an app placed on the home screen (Firefox
+// Android in particular) is opened like a link from elsewhere, and a Strict
+// cookie is then not sent → the phone used to ask for a code at every
+// startup. Writes remain protected by validOrigin().
+const deviceCookie = (token) => `me_appareil=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${400 * 86400}`;
 
-function appareilAutorise(req) {
-  const jeton = lireCookie(req, 'me_appareil');
-  if (!jeton) return null;
-  const prive = loadPrive();
-  const h = hacher(jeton);
-  const app = prive.appareils.find((a) => a.hash === h);
-  if (app && Date.now() - (app.vuMs || 0) > 3600000) { app.vu = new Date().toISOString(); app.vuMs = Date.now(); savePrive(prive); }
-  return app || null;
+function authorizedDevice(req) {
+  const token = readCookie(req, 'me_appareil');
+  if (!token) return null;
+  const privateData = loadPrivate();
+  const h = sha256(token);
+  const device = privateData.appareils.find((a) => a.hash === h);
+  if (device && Date.now() - (device.vuMs || 0) > 3600000) { device.vu = new Date().toISOString(); device.vuMs = Date.now(); savePrivate(privateData); }
+  return device || null;
 }
 
-// ---------- phrase secrète du téléphone ----------
-// Le téléphone chiffre sa copie du journal avec une phrase secrète. Pour que
-// le PC ne livre rien à un téléphone appairé mais verrouillé, chaque appareil
-// doit aussi prouver qu'il connaît la phrase : il envoie un « jeton » dérivé de
-// la phrase (PBKDF2 côté téléphone ; ni la phrase ni la clé de chiffrement ne
-// peuvent en être retrouvées). En échange, une session courte est ouverte :
-// cookie me_session, fermée dès que l'appli passe en arrière-plan ou se
-// verrouille, et au bout de 15 min sans requête. Première phrase reçue d'un
-// appareil = phrase enregistrée pour lui. Phrase oubliée : retirer l'appareil
-// dans Réglages puis le relier à nouveau.
-const SESSION_INACTIVITE = 15 * 60 * 1000;
-const sessions = new Map();          // hash(session) -> { appareilId, vuMs }
-const echecsPhrase = new Map();      // appareilId -> { n, jusqua }
-const ROUTES_SANS_SESSION = new Set(['/api/contexte', '/api/acces/deverrouiller', '/api/acces/verrouiller']);
+// ---------- phone passphrase ----------
+// The phone encrypts its copy of the journal with a passphrase. So that
+// the PC delivers nothing to a paired but locked phone, each device must
+// also prove it knows the passphrase: it sends a « token » derived from
+// the passphrase (PBKDF2 on the phone side; neither the passphrase nor the
+// encryption key can be recovered from it). In exchange, a short session is
+// opened: cookie me_session, closed as soon as the app goes to the
+// background or locks, and after 15 min without a request. First passphrase
+// received from a device = passphrase recorded for it. Forgotten passphrase:
+// remove the device in Réglages then pair it again.
+const SESSION_INACTIVITY_MS = 15 * 60 * 1000;
+const sessions = new Map();           // hash(session) -> { deviceId, lastActivityMs }
+const passphraseFailures = new Map(); // deviceId -> { count, until }
+const SESSIONLESS_ROUTES = new Set(['/api/contexte', '/api/acces/deverrouiller', '/api/acces/verrouiller']);
 
-function sessionValide(req, app) {
-  const s = lireCookie(req, 'me_session');
+function validSession(req, device) {
+  const s = readCookie(req, 'me_session');
   if (!s) return false;
-  const k = hacher(s);
+  const k = sha256(s);
   const e = sessions.get(k);
-  if (!e || e.appareilId !== app.id || Date.now() - e.vuMs > SESSION_INACTIVITE) { sessions.delete(k); return false; }
-  e.vuMs = Date.now();
+  if (!e || e.deviceId !== device.id || Date.now() - e.lastActivityMs > SESSION_INACTIVITY_MS) { sessions.delete(k); return false; }
+  e.lastActivityMs = Date.now();
   return true;
 }
 
-async function gererPhrase(req, res, url, app) {
+async function handlePassphrase(req, res, url, device) {
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'méthode' });
   if (url.pathname === '/api/acces/verrouiller') {
-    const s = lireCookie(req, 'me_session');
-    if (s) sessions.delete(hacher(s));
+    const s = readCookie(req, 'me_session');
+    if (s) sessions.delete(sha256(s));
     res.setHeader('Set-Cookie', 'me_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return sendJson(res, 200, { ok: true });
   }
-  // /api/acces/deverrouiller { jeton }
-  const ech = echecsPhrase.get(app.id);
-  if (ech && ech.jusqua > Date.now()) return sendJson(res, 429, { error: 'trop d’essais : réessayez dans 15 minutes' });
-  const jeton = String((await readJson(req)).jeton || '');
-  if (jeton.length < 32) return sendJson(res, 400, { error: 'jeton invalide' });
-  const prive = loadPrive();
-  const a = prive.appareils.find((x) => x.id === app.id);
+  // /api/acces/deverrouiller { token }
+  const failure = passphraseFailures.get(device.id);
+  if (failure && failure.until > Date.now()) return sendJson(res, 429, { error: 'trop d’essais : réessayez dans 15 minutes' });
+  const token = String((await readJson(req)).token || '');
+  if (token.length < 32) return sendJson(res, 400, { error: 'jeton invalide' });
+  const privateData = loadPrivate();
+  const a = privateData.appareils.find((x) => x.id === device.id);
   if (!a) return sendJson(res, 401, { error: 'appareil non appairé' });
-  const h = hacher(jeton);
+  const h = sha256(token);
   if (!a.phrase) {
     a.phrase = h; a.phraseLe = new Date().toISOString();
-    savePrive(prive);
+    savePrivate(privateData);
   } else if (!crypto.timingSafeEqual(Buffer.from(a.phrase, 'hex'), Buffer.from(h, 'hex'))) {
-    const n = (ech?.n || 0) + 1;
-    echecsPhrase.set(app.id, { n: n >= 10 ? 0 : n, jusqua: n >= 10 ? Date.now() + 15 * 60 * 1000 : 0 });
+    const n = (failure?.count || 0) + 1;
+    passphraseFailures.set(device.id, { count: n >= 10 ? 0 : n, until: n >= 10 ? Date.now() + 15 * 60 * 1000 : 0 });
     return sendJson(res, 403, { error: 'le PC connaît une autre phrase pour ce téléphone' });
   }
-  echecsPhrase.delete(app.id);
+  passphraseFailures.delete(device.id);
   const s = crypto.randomBytes(32).toString('base64url');
-  sessions.set(hacher(s), { appareilId: app.id, vuMs: Date.now() });
+  sessions.set(sha256(s), { deviceId: device.id, lastActivityMs: Date.now() });
   res.setHeader('Set-Cookie', `me_session=${s}; HttpOnly; SameSite=Strict; Path=/`);
   return sendJson(res, 200, { ok: true });
 }
 
-const PAGE_APPAIRAGE = (msg) => `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
+const PAIRING_PAGE = (msg) => `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>mes-evenements — appairage</title>
 <style>body{font:16px system-ui,sans-serif;background:#f5f6f8;color:#1d2330;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;box-sizing:border-box}
 @media(prefers-color-scheme:dark){body{background:#111318;color:#e7e9ee}.c{background:#1a1d24!important;border-color:#2c313c!important}input{background:#232731!important;color:#e7e9ee!important;border-color:#3a404d!important}}
@@ -314,37 +314,37 @@ ${msg ? `<p class="e">${msg}</p>` : ''}
 <input type="hidden" name="nom" id="nom"><button>Valider</button></form>
 <script>document.getElementById('nom').value=(navigator.userAgent.match(/\\(([^;)]+)/)||[])[1]||'téléphone'</script></body></html>`;
 
-const PAGE_FERMEE = `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+const CLOSED_PAGE = `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mes-evenements</title></head><body style="font:16px system-ui;padding:40px;text-align:center;color:#667085">
 <h1 style="color:#1d2330;font-size:20px">Accès depuis le téléphone désactivé</h1>
 <p>Activez-le sur le PC : Réglages → Téléphone.</p></body></html>`;
 
-async function gererAppairage(req, res) {
-  const corps = new URLSearchParams((await readBody(req, 4096)).toString('utf8'));
-  const code = (corps.get('code') || '').trim();
-  const c = codeAppairage;
-  const page = (msg) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(PAGE_APPAIRAGE(msg)); };
-  if (!c || Date.now() > c.expire) return page('Aucun code valide : générez-en un nouveau sur le PC.');
+async function handlePairing(req, res) {
+  const body = new URLSearchParams((await readBody(req, 4096)).toString('utf8'));
+  const code = (body.get('code') || '').trim();
+  const c = pairingCode;
+  const page = (msg) => { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(PAIRING_PAGE(msg)); };
+  if (!c || Date.now() > c.expiresAt) return page('Aucun code valide : générez-en un nouveau sur le PC.');
   if (code !== c.code) {
-    c.essais += 1;
-    if (c.essais >= 5) codeAppairage = null;
-    return page(c.essais >= 5 ? 'Trop d’essais : générez un nouveau code sur le PC.' : 'Code incorrect.');
+    c.attempts += 1;
+    if (c.attempts >= 5) pairingCode = null;
+    return page(c.attempts >= 5 ? 'Trop d’essais : générez un nouveau code sur le PC.' : 'Code incorrect.');
   }
-  codeAppairage = null;
-  const jeton = crypto.randomBytes(32).toString('base64url');
-  const prive = loadPrive();
-  prive.appareils.push({ id: uid('app'), hash: hacher(jeton), nom: (corps.get('nom') || 'téléphone').slice(0, 60), cree: new Date().toISOString(), vu: new Date().toISOString(), vuMs: Date.now() });
-  savePrive(prive);
+  pairingCode = null;
+  const token = crypto.randomBytes(32).toString('base64url');
+  const privateData = loadPrivate();
+  privateData.appareils.push({ id: uid('app'), hash: sha256(token), nom: (body.get('nom') || 'téléphone').slice(0, 60), cree: new Date().toISOString(), vu: new Date().toISOString(), vuMs: Date.now() });
+  savePrivate(privateData);
   res.writeHead(303, {
-    'Set-Cookie': cookieAppareil(jeton),
+    'Set-Cookie': deviceCookie(token),
     Location: '/',
   });
   res.end();
 }
 
-// ---------- IA ----------
+// ---------- AI ----------
 
-const SCHEMA_IA = {
+const AI_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['date', 'personnes', 'emotions', 'tags', 'lieu', 'contexte'],
@@ -371,54 +371,54 @@ const SCHEMA_IA = {
   },
 };
 
-// Règle d'âge : un âge N couvre deux années civiles (avant puis après l'anniversaire).
-// Les calculs sont donnés tout faits : les petits modèles se trompent en arithmétique.
-function reglesAge(annee) {
-  annee = Number(annee);
-  if (!Number.isInteger(annee) || annee < 1900 || annee > 2100) {
+// Age rule: an age N covers two calendar years (before then after the birthday).
+// The calculations are given ready-made: small models make arithmetic mistakes.
+function ageRules(year) {
+  year = Number(year);
+  if (!Number.isInteger(year) || year < 1900 || year > 2100) {
     return '- Un âge (« à 8 ans ») ne permet pas de dater sans année de naissance : precision « inconnue », libellé = l\'âge.';
   }
-  const ex = [5, 8, 12, 15, 18].map((n) => `${n} ans → ${annee + n}-01-01 à ${annee + n + 1}-12-31`).join(' ; ');
-  return `- La personne est née en ${annee}. Un âge N → « approximative », libellé « vers N ans », du 1er janvier de ${annee} + N
-  au 31 décembre de ${annee} + N + 1. Exemples : ${ex}. « Enfance » → ${annee + 3}-01-01 à ${annee + 11}-12-31 ;
-  « adolescence » → ${annee + 12}-01-01 à ${annee + 18}-12-31. « En CP » → ${annee + 6}-01-01 à ${annee + 7}-12-31 ;
-  « au collège » → ${annee + 11}-09-01 à ${annee + 15}-06-30 ; « au lycée » → ${annee + 15}-09-01 à ${annee + 18}-06-30.`;
+  const ex = [5, 8, 12, 15, 18].map((n) => `${n} ans → ${year + n}-01-01 à ${year + n + 1}-12-31`).join(' ; ');
+  return `- La personne est née en ${year}. Un âge N → « approximative », libellé « vers N ans », du 1er janvier de ${year} + N
+  au 31 décembre de ${year} + N + 1. Exemples : ${ex}. « Enfance » → ${year + 3}-01-01 à ${year + 11}-12-31 ;
+  « adolescence » → ${year + 12}-01-01 à ${year + 18}-12-31. « En CP » → ${year + 6}-01-01 à ${year + 7}-12-31 ;
+  « au collège » → ${year + 11}-09-01 à ${year + 15}-06-30 ; « au lycée » → ${year + 15}-09-01 à ${year + 18}-06-30.`;
 }
 
-function promptIA(journal, texte) {
-  const noms = journal.persons.map((p) => p.nom + (p.alias ? ` (${p.alias})` : '')).join(', ') || 'aucune';
+function buildAiPrompt(journal, text) {
+  const names = journal.persons.map((p) => p.nom + (p.alias ? ` (${p.alias})` : '')).join(', ') || 'aucune';
   const tags = [...new Set(journal.events.flatMap((e) => e.tags || []))].join(', ') || 'aucun';
-  const emos = [...new Set(journal.events.flatMap((e) => (e.emotions || []).map((x) => x.nom)))].join(', ') || 'aucune';
-  const systeme = `Tu aides à remplir la fiche d'un journal de vie personnel, tenu pour préparer des séances de psychologie.
+  const emotionNames = [...new Set(journal.events.flatMap((e) => (e.emotions || []).map((x) => x.nom)))].join(', ') || 'aucune';
+  const system = `Tu aides à remplir la fiche d'un journal de vie personnel, tenu pour préparer des séances de psychologie.
 À partir du texte d'un souvenir, tu proposes les champs structurés. Réponds en français.
 Règles :
 - Ne déduis que ce que le texte dit ou laisse clairement entendre ; sinon laisse vide (chaîne vide ou liste vide).
-- Date : nous sommes le ${dateDuJour()}. Base-toi UNIQUEMENT sur les indices de date du texte (année, saison, fête, âge, « hier »…).
+- Date : nous sommes le ${todayStr()}. Base-toi UNIQUEMENT sur les indices de date du texte (année, saison, fête, âge, « hier »…).
   Jour précis connu → « exacte » (debut = fin). Période floue → « approximative » avec un libellé repris du texte et des bornes
   qui l'encadrent (une saison = ses mois ; une fête = les jours autour ; une année seule = 1er janvier au 31 décembre).
   Aucun indice de date → « inconnue », champs vides.
-${reglesAge(journal.reglages.anneeNaissance)}
-- Personnes : réutilise exactement ces noms quand c'est la même personne : ${noms}. Donne le nom seul, sans l'alias entre parenthèses. Sinon, le nom ou le rôle tel qu'écrit (« ma sœur »).
+${ageRules(journal.reglages.anneeNaissance)}
+- Personnes : réutilise exactement ces noms quand c'est la même personne : ${names}. Donne le nom seul, sans l'alias entre parenthèses. Sinon, le nom ou le rôle tel qu'écrit (« ma sœur »).
   N'ajoute pas de personnes que le texte ne mentionne pas.
-- Émotions : 1 à 4, intensité 1 à 10 selon le ton du texte. Réutilise de préférence : ${emos}.
+- Émotions : 1 à 4, intensité 1 à 10 selon le ton du texte. Réutilise de préférence : ${emotionNames}.
 - Tags : 1 à 4 thèmes courts en minuscules. Réutilise de préférence : ${tags}.
 - Lieu : là où la scène s'est passée (pas une destination ni un projet). Lieu et contexte : courts (quelques mots).
 - Émotions : utilise des noms (« tristesse », pas « triste »).`;
-  return { systeme, utilisateur: texte };
+  return { system, user: text };
 }
 
-async function iaLocale(modele, systeme, utilisateur) {
+async function aiLocal(model, system, user) {
   const r = await fetch(OLLAMA_URL + '/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: modele, stream: false, format: SCHEMA_IA,
-      // think:false : les modèles « qui réfléchissent » (qwen3…) passent sinon des minutes
-      // à raisonner avant de répondre ; num_predict borne la réponse si le modèle s'égare ;
-      // keep_alive garde le modèle en mémoire entre deux fiches.
+      model: model, stream: false, format: AI_SCHEMA,
+      // think:false: « thinking » models (qwen3…) would otherwise spend minutes
+      // reasoning before answering; num_predict bounds the response if the model strays;
+      // keep_alive keeps the model in memory between two fills.
       think: false, keep_alive: '30m',
       options: { temperature: 0.2, num_predict: 500, num_ctx: 4096 },
-      messages: [{ role: 'system', content: systeme }, { role: 'user', content: utilisateur }],
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     }),
     signal: AbortSignal.timeout(180000),
   }).catch((e) => {
@@ -430,40 +430,40 @@ async function iaLocale(modele, systeme, utilisateur) {
   return JSON.parse(j.message.content);
 }
 
-// Appel HTTP direct (fetch) : le projet n'a volontairement aucune dépendance npm.
-async function iaCloud(cle, modele, systeme, utilisateur) {
+// Direct HTTP call (fetch): the project intentionally has no npm dependency.
+async function aiCloud(key, model, system, user) {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': cle,
+      'x-api-key': key,
       'anthropic-version': '2026-10-21',
       'anthropic-beta': 'server-side-fallback-2026-07-01',
     },
     body: JSON.stringify({
-      model: modele,
+      model: model,
       max_tokens: 4000,
       fallbacks: 'default',
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA_IA } },
-      system: systeme,
-      messages: [{ role: 'user', content: utilisateur }],
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: AI_SCHEMA } },
+      system: system,
+      messages: [{ role: 'user', content: user }],
     }),
     signal: AbortSignal.timeout(120000),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('API Claude : ' + (j.error?.message || r.status));
   if (j.stop_reason === 'refusal') throw new Error('L’IA a refusé de traiter ce texte.');
-  const bloc = (j.content || []).find((b) => b.type === 'text');
-  if (!bloc) throw new Error('Réponse vide de l’API Claude.');
-  return JSON.parse(bloc.text);
+  const block = (j.content || []).find((b) => b.type === 'text');
+  if (!block) throw new Error('Réponse vide de l’API Claude.');
+  return JSON.parse(block.text);
 }
 
-async function etatOllama() {
+async function ollamaStatus() {
   try {
     const r = await fetch(OLLAMA_URL + '/api/tags', { signal: AbortSignal.timeout(1500) });
     const j = await r.json();
-    return { disponible: true, modeles: (j.models || []).map((m) => m.name) };
-  } catch { return { disponible: false, modeles: [] }; }
+    return { available: true, models: (j.models || []).map((m) => m.name) };
+  } catch { return { available: false, models: [] }; }
 }
 
 // ---------- API ----------
@@ -480,55 +480,55 @@ async function handleApi(req, res, url, local) {
   if (p === '/api/journal' && method === 'GET') return sendJson(res, 200, journal);
 
   if (p === '/api/contexte' && method === 'GET') {
-    return sendJson(res, 200, { local, portReseau: PORT_RESEAU });
+    return sendJson(res, 200, { local, portReseau: NETWORK_PORT });
   }
 
-  // CRUD générique : /api/<collection>[/:id]
+  // Generic CRUD: /api/<collection>[/:id]
   let m = p.match(/^\/api\/(events|persons|seances|chapitres|humeurs)(?:\/([\w-]+))?$/);
   if (m) {
     const [, coll, id] = m;
-    const liste = journal[coll];
-    const maintenant = new Date().toISOString();
+    const list = journal[coll];
+    const now = new Date().toISOString();
     if (method === 'POST' && !id) {
       const body = await readJson(req);
-      // humeur : une seule par jour, on remplace
+      // mood: only one per day, we replace it
       if (coll === 'humeurs' && body.date) {
-        const i = liste.findIndex((h) => h.date === body.date);
-        if (i !== -1) { liste[i] = Object.assign({ id: liste[i].id }, body, { modifieLe: maintenant }); saveJournal(journal); return sendJson(res, 200, liste[i]); }
+        const i = list.findIndex((h) => h.date === body.date);
+        if (i !== -1) { list[i] = Object.assign({ id: list[i].id }, body, { modifieLe: now }); saveJournal(journal); return sendJson(res, 200, list[i]); }
       }
-      // id déjà présent : envoi rejoué par un téléphone (réponse perdue) → on ne crée pas de doublon
+      // id already present: replayed send from a phone (lost response) → don't create a duplicate
       if (body.id) {
-        const existant = liste.find((e) => e.id === body.id);
-        if (existant) return sendJson(res, 200, existant);
+        const existing = list.find((e) => e.id === body.id);
+        if (existing) return sendJson(res, 200, existing);
       }
-      const obj = Object.assign({ id: uid(COLLECTIONS[coll]) }, coll === 'persons' ? { alias: '', note: '' } : {}, body, { modifieLe: maintenant });
-      if (coll === 'events' && !obj.creeLe) obj.creeLe = maintenant;
-      liste.push(obj);
+      const obj = Object.assign({ id: uid(COLLECTIONS[coll]) }, coll === 'persons' ? { alias: '', note: '' } : {}, body, { modifieLe: now });
+      if (coll === 'events' && !obj.creeLe) obj.creeLe = now;
+      list.push(obj);
       saveJournal(journal);
       return sendJson(res, 201, obj);
     }
-    const idx = liste.findIndex((e) => e.id === id);
+    const idx = list.findIndex((e) => e.id === id);
     if (idx === -1) return sendJson(res, 404, { error: 'élément introuvable' });
-    // Modification faite hors ligne : le téléphone indique la version qu'il avait vue.
-    // Si l'élément a changé depuis (sur le PC), on refuse au lieu d'écraser.
+    // Modification made offline: the phone indicates the version it had seen.
+    // If the element has changed since (on the PC), we refuse instead of overwriting.
     const base = req.headers['x-base-modif'];
-    if (base !== undefined && base !== (liste[idx].modifieLe || '-')) {
-      return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: liste[idx] });
+    if (base !== undefined && base !== (list[idx].modifieLe || '-')) {
+      return sendJson(res, 409, { error: 'modifié ailleurs entre-temps', actuel: list[idx] });
     }
     if (method === 'PUT') {
       const body = await readJson(req);
-      liste[idx] = Object.assign({ id }, body, { modifieLe: maintenant });
+      list[idx] = Object.assign({ id }, body, { modifieLe: now });
       saveJournal(journal);
-      return sendJson(res, 200, liste[idx]);
+      return sendJson(res, 200, list[idx]);
     }
     if (method === 'DELETE') {
-      liste.splice(idx, 1);
+      list.splice(idx, 1);
       saveJournal(journal);
       return sendJson(res, 200, { ok: true });
     }
   }
 
-  // réglages (hors secrets). Les réglages d'accès réseau ne se changent que depuis le PC.
+  // settings (excluding secrets). Network access settings only change from the PC.
   if (p === '/api/reglages' && method === 'PUT') {
     const body = await readJson(req);
     if (!local) delete body.acces;
@@ -537,92 +537,92 @@ async function handleApi(req, res, url, local) {
       journal.reglages[k] = v && typeof v === 'object' && !Array.isArray(v) ? Object.assign({}, journal.reglages[k], v) : v;
     }
     saveJournal(journal);
-    if (local) majServeurReseau(journal);
+    if (local) updateNetworkServer(journal);
     return sendJson(res, 200, journal.reglages);
   }
 
-  // ----- IA -----
+  // ----- AI -----
   if (p === '/api/ia/etat' && method === 'GET') {
-    const ollama = await etatOllama();
+    const ollama = await ollamaStatus();
     return sendJson(res, 200, {
       mode: journal.reglages.ia.mode,
       local: ollama,
-      cloud: { cleConfiguree: !!(loadPrive().cleApi || process.env.ANTHROPIC_API_KEY) },
+      cloud: { keyConfigured: !!(loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY) },
     });
   }
   if (p === '/api/ia/cle' && (method === 'PUT' || method === 'DELETE')) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    const prive = loadPrive();
-    prive.cleApi = method === 'PUT' ? String((await readJson(req)).cle || '').trim() : '';
-    savePrive(prive);
+    const privateData = loadPrivate();
+    privateData.cleApi = method === 'PUT' ? String((await readJson(req)).key || '').trim() : '';
+    savePrivate(privateData);
     return sendJson(res, 200, { ok: true });
   }
   if (p === '/api/ia/completer' && method === 'POST') {
-    const { texte } = await readJson(req);
-    if (!texte || !texte.trim()) return sendJson(res, 400, { error: 'Écrivez d’abord un titre ou une description.' });
+    const { text } = await readJson(req);
+    if (!text || !text.trim()) return sendJson(res, 400, { error: 'Écrivez d’abord un titre ou une description.' });
     const ia = journal.reglages.ia;
-    const { systeme, utilisateur } = promptIA(journal, texte.slice(0, 20000));
+    const { system, user } = buildAiPrompt(journal, text.slice(0, 20000));
     if (ia.mode === 'local') {
-      let modele = ia.modeleLocal;
-      if (!modele) modele = (await etatOllama()).modeles[0];
-      if (!modele) return sendJson(res, 400, { error: 'Ollama n’est pas lancé ou aucun modèle n’est installé (voir Réglages).' });
-      return sendJson(res, 200, { source: 'local', modele, resultat: await iaLocale(modele, systeme, utilisateur) });
+      let model = ia.modeleLocal;
+      if (!model) model = (await ollamaStatus()).models[0];
+      if (!model) return sendJson(res, 400, { error: 'Ollama n’est pas lancé ou aucun modèle n’est installé (voir Réglages).' });
+      return sendJson(res, 200, { source: 'local', model, result: await aiLocal(model, system, user) });
     }
     if (ia.mode === 'cloud') {
-      const cle = loadPrive().cleApi || process.env.ANTHROPIC_API_KEY;
-      if (!cle) return sendJson(res, 400, { error: 'Aucune clé API Claude configurée (voir Réglages).' });
-      const modele = ia.modeleCloud || 'claude-opus-5-5';
-      return sendJson(res, 200, { source: 'cloud', modele, resultat: await iaCloud(cle, modele, systeme, utilisateur) });
+      const key = loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY;
+      if (!key) return sendJson(res, 400, { error: 'Aucune clé API Claude configurée (voir Réglages).' });
+      const model = ia.modeleCloud || 'claude-opus-5-5';
+      return sendJson(res, 200, { source: 'cloud', model, result: await aiCloud(key, model, system, user) });
     }
     return sendJson(res, 400, { error: 'IA désactivée (voir Réglages).' });
   }
 
-  // ----- sauvegardes -----
-  if (p === '/api/sauvegardes' && method === 'GET') return sendJson(res, 200, listeSauvegardes());
+  // ----- backups -----
+  if (p === '/api/sauvegardes' && method === 'GET') return sendJson(res, 200, listBackups());
   if (p === '/api/sauvegardes' && method === 'POST') {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    return sendJson(res, 201, { nom: sauvegardeDuJour(true) });
+    return sendJson(res, 201, { name: dailyBackup(true) });
   }
   m = p.match(/^\/api\/sauvegardes\/(journal-[\w-]+\.json)\/restaurer$/);
   if (m && method === 'POST') {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
     const src = path.join(BACKUP_DIR, m[1]);
     if (!fs.existsSync(src)) return sendJson(res, 404, { error: 'sauvegarde introuvable' });
-    JSON.parse(fs.readFileSync(src, 'utf8')); // vérifie qu'elle est lisible
-    const avant = sauvegardeDuJour(true);    // l'état actuel est gardé
+    JSON.parse(fs.readFileSync(src, 'utf8')); // check that it is readable
+    const previousBackup = dailyBackup(true); // the current state is kept
     fs.copyFileSync(src, JOURNAL_FILE);
-    return sendJson(res, 200, { ok: true, avant });
+    return sendJson(res, 200, { ok: true, previousBackup });
   }
 
-  // ----- accès téléphone (depuis le PC uniquement) -----
+  // ----- phone access (from the PC only) -----
   if (p.startsWith('/api/acces')) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    const prive = loadPrive();
+    const privateData = loadPrivate();
     if (p === '/api/acces' && method === 'GET') {
       return sendJson(res, 200, {
-        reseau: journal.reglages.acces.reseau,
-        actif: !!serveurReseau,
-        erreur: erreurReseau,
-        port: PORT_RESEAU,
-        adresses: adressesReseau(),
-        appareils: prive.appareils.map(({ id, nom, cree, vu, phrase }) => ({ id, nom, cree, vu, phrase: !!phrase })),
-        code: codeAppairage && Date.now() < codeAppairage.expire ? { code: codeAppairage.code, expire: codeAppairage.expire } : null,
+        network: journal.reglages.acces.reseau,
+        active: !!networkServer,
+        error: networkError,
+        port: NETWORK_PORT,
+        addresses: networkAddresses(),
+        devices: privateData.appareils.map(({ id, nom, cree, vu, phrase }) => ({ id, name: nom, created: cree, lastSeen: vu, hasPassphrase: !!phrase })),
+        code: pairingCode && Date.now() < pairingCode.expiresAt ? { code: pairingCode.code, expires: pairingCode.expiresAt } : null,
       });
     }
     if (p === '/api/acces/code' && method === 'POST') {
-      const c = nouveauCode();
-      return sendJson(res, 201, { code: c.code, expire: c.expire });
+      const c = generatePairingCode();
+      return sendJson(res, 201, { code: c.code, expires: c.expiresAt });
     }
     m = p.match(/^\/api\/acces\/appareils(?:\/([\w-]+))?$/);
     if (m && method === 'DELETE') {
-      prive.appareils = m[1] ? prive.appareils.filter((a) => a.id !== m[1]) : [];
-      savePrive(prive);
-      for (const [k, e] of sessions) if (!prive.appareils.some((a) => a.id === e.appareilId)) sessions.delete(k);
+      privateData.appareils = m[1] ? privateData.appareils.filter((a) => a.id !== m[1]) : [];
+      savePrivate(privateData);
+      for (const [k, e] of sessions) if (!privateData.appareils.some((a) => a.id === e.deviceId)) sessions.delete(k);
       return sendJson(res, 200, { ok: true });
     }
   }
 
-  // POST /api/attachments?name=... — corps = octets du fichier
+  // POST /api/attachments?name=... — body = file bytes
   if (p === '/api/attachments' && method === 'POST') {
     const name = (url.searchParams.get('name') || 'fichier').replace(/[^\w.\-]+/g, '_');
     const buf = await readBody(req);
@@ -645,7 +645,7 @@ async function handleApi(req, res, url, local) {
     return fs.createReadStream(filePath).pipe(res);
   }
 
-  // GET /api/export.json — export complet du fichier de données
+  // GET /api/export.json — full export of the data file
   if (p === '/api/export.json' && method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -658,48 +658,48 @@ async function handleApi(req, res, url, local) {
   sendJson(res, 404, { error: 'route inconnue' });
 }
 
-// ---------- serveurs ----------
+// ---------- servers ----------
 
-// Protection : une page web malveillante ne doit pas pouvoir écrire dans le journal.
-function origineValide(req) {
+// Protection: a malicious web page must not be able to write into the journal.
+function validOrigin(req) {
   const o = req.headers.origin;
   if (!o || req.method === 'GET' || req.method === 'HEAD') return true;
   try { return new URL(o).host === req.headers.host; } catch { return false; }
 }
 
-function traiter(req, res, local) {
+function handleRequest(req, res, local) {
   const url = new URL(req.url, 'http://localhost');
   if (local) {
-    // anti « DNS rebinding » : sur le port local, seul l'hôte local est accepté
+    // anti « DNS rebinding »: on the local port, only the local host is accepted
     const h = (req.headers.host || '').replace(/:\d+$/, '');
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(h)) { res.writeHead(403); return res.end('hôte refusé'); }
   } else {
-    if (!loadJournal().reglages.acces.reseau) { res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(PAGE_FERMEE); }
+    if (!loadJournal().reglages.acces.reseau) { res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(CLOSED_PAGE); }
     if (url.pathname === '/appairer' && req.method === 'POST') {
-      return gererAppairage(req, res).catch(() => { res.writeHead(500); res.end(); });
+      return handlePairing(req, res).catch(() => { res.writeHead(500); res.end(); });
     }
-    const app = appareilAutorise(req);
-    if (app) {
+    const device = authorizedDevice(req);
+    if (device) {
       if (url.pathname.startsWith('/api/')) {
         if (url.pathname === '/api/acces/deverrouiller' || url.pathname === '/api/acces/verrouiller') {
-          if (!origineValide(req)) { res.writeHead(403); return res.end('origine refusée'); }
-          return gererPhrase(req, res, url, app).catch((e) => sendJson(res, 400, { error: String(e.message || e) }));
+          if (!validOrigin(req)) { res.writeHead(403); return res.end('origine refusée'); }
+          return handlePassphrase(req, res, url, device).catch((e) => sendJson(res, 400, { error: String(e.message || e) }));
         }
-        // sans phrase vérifiée, aucune donnée (même pour un téléphone appairé)
-        if (!ROUTES_SANS_SESSION.has(url.pathname) && !sessionValide(req, app)) {
+        // without a verified passphrase, no data (even for a paired phone)
+        if (!SESSIONLESS_ROUTES.has(url.pathname) && !validSession(req, device)) {
           return sendJson(res, 423, { error: 'journal verrouillé : phrase secrète requise', verrouille: true });
         }
       }
-      // réémis à chaque visite : convertit les anciens cookies Strict et prolonge la durée
-      if (url.pathname === '/api/journal') res.setHeader('Set-Cookie', cookieAppareil(lireCookie(req, 'me_appareil')));
+      // re-issued at each visit: converts old Strict cookies and extends the duration
+      if (url.pathname === '/api/journal') res.setHeader('Set-Cookie', deviceCookie(readCookie(req, 'me_appareil')));
     } else {
       if (url.pathname.startsWith('/api/')) return sendJson(res, 401, { error: 'appareil non appairé' });
       if (/\.(webmanifest|png|svg)$/.test(url.pathname)) return serveStatic(req, res, url.pathname);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      return res.end(PAGE_APPAIRAGE(''));
+      return res.end(PAIRING_PAGE(''));
     }
   }
-  if (!origineValide(req)) { res.writeHead(403); return res.end('origine refusée'); }
+  if (!validOrigin(req)) { res.writeHead(403); return res.end('origine refusée'); }
   if (url.pathname.startsWith('/api/')) {
     handleApi(req, res, url, local).catch((e) => {
       sendJson(res, e.message === 'body too large' ? 413 : 500, { error: String(e.message || e) });
@@ -709,33 +709,33 @@ function traiter(req, res, local) {
   }
 }
 
-const server = http.createServer((req, res) => traiter(req, res, true));
+const server = http.createServer((req, res) => handleRequest(req, res, true));
 
-let serveurReseau = null;
-let erreurReseau = '';
-function majServeurReseau(journal) {
-  const voulu = !!journal.reglages.acces.reseau;
-  if (voulu && !serveurReseau) {
-    erreurReseau = '';
-    const s = http.createServer((req, res) => traiter(req, res, false));
-    s.on('error', (e) => { erreurReseau = e.message; serveurReseau = null; console.error('  Accès réseau : ' + e.message); });
-    s.listen(PORT_RESEAU, '0.0.0.0', () => {
-      serveurReseau = s;
-      console.log('  Accès téléphone ouvert sur le port ' + PORT_RESEAU + ' (appareils appairés uniquement)');
+let networkServer = null;
+let networkError = '';
+function updateNetworkServer(journal) {
+  const desired = !!journal.reglages.acces.reseau;
+  if (desired && !networkServer) {
+    networkError = '';
+    const s = http.createServer((req, res) => handleRequest(req, res, false));
+    s.on('error', (e) => { networkError = e.message; networkServer = null; console.error('  Accès réseau : ' + e.message); });
+    s.listen(NETWORK_PORT, '0.0.0.0', () => {
+      networkServer = s;
+      console.log('  Accès téléphone ouvert sur le port ' + NETWORK_PORT + ' (appareils appairés uniquement)');
     });
-  } else if (!voulu && serveurReseau) {
-    serveurReseau.close();
-    serveurReseau.closeAllConnections?.();
-    serveurReseau = null;
+  } else if (!desired && networkServer) {
+    networkServer.close();
+    networkServer.closeAllConnections?.();
+    networkServer = null;
     console.log('  Accès téléphone fermé');
   }
 }
 
 server.listen(PORT, HOST, () => {
-  sauvegardeDuJour(false);
+  dailyBackup(false);
   console.log('mes-evenements — serveur local démarré');
   console.log('  URL      : http://' + HOST + ':' + PORT);
   console.log('  Données  : ' + JOURNAL_FILE);
   console.log('  Copies   : ' + BACKUP_DIR);
-  try { majServeurReseau(loadJournal()); } catch (e) { console.error(e.message); }
+  try { updateNetworkServer(loadJournal()); } catch (e) { console.error(e.message); }
 });

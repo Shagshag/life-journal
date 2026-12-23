@@ -1,42 +1,43 @@
-/* mes-evenements — frise chronologique : événements, chapitres de vie,
-   lignes par personne / par thème, courbe des émotions et de l'humeur. */
+/* mes-evenements — timeline: events, life chapters,
+   rows per person / per theme, emotion and mood curves. */
 'use strict';
 
-const MOIS = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
+const MONTHS = ['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
 const STEP_MS = [86400000, 7*86400000, 30*86400000, 91*86400000, 182*86400000, 365*86400000, 2*365*86400000, 5*365*86400000, 10*365*86400000, 25*365*86400000];
-const COULEURS_EV = { exacte: '#2e9e6a', approximative: '#e09a2c', fourchette: '#8b5cf6', periode: '#5b5bd6' };
-const COULEURS_CHAPITRES = ['#5b5bd6', '#2e9e6a', '#e09a2c', '#d14343', '#0ea5b7', '#8b5cf6', '#c2649a', '#6b7280'];
-const COULEURS_COURBES = ['#d14343', '#5b5bd6', '#e09a2c', '#0ea5b7', '#8b5cf6', '#c2649a'];
+// Keys match persisted precision values plus the internal 'periode' type: do not rename.
+const EVENT_COLORS = { exacte: '#2e9e6a', approximative: '#e09a2c', fourchette: '#8b5cf6', periode: '#5b5bd6' };
+const CHAPTER_COLORS = ['#5b5bd6', '#2e9e6a', '#e09a2c', '#d14343', '#0ea5b7', '#8b5cf6', '#c2649a', '#6b7280'];
+const CURVE_COLORS = ['#d14343', '#5b5bd6', '#e09a2c', '#0ea5b7', '#8b5cf6', '#c2649a'];
 
-function cadrerFrise() {
-  const f = state.frise;
-  const bornes = state.journal.events.map(evSpan).filter(s => s.connu).flatMap(s => [s.inf, s.sup]);
-  for (const c of state.journal.chapitres) { if (c.debut) bornes.push(parseISO(c.debut)); if (c.fin) bornes.push(parseISO(c.fin)); }
-  if (bornes.length) {
-    const min = Math.min(...bornes), max = Math.max(...bornes);
+function frameTimeline() {
+  const f = state.timeline;
+  const bounds = state.journal.events.map(evSpan).filter(s => s.known).flatMap(s => [s.inf, s.sup]);
+  for (const c of state.journal.chapitres) { if (c.debut) bounds.push(parseISO(c.debut)); if (c.fin) bounds.push(parseISO(c.fin)); }
+  if (bounds.length) {
+    const min = Math.min(...bounds), max = Math.max(...bounds);
     const pad = Math.max(365 * 86400000, (max - min) * 0.06);
     f.t0 = min - pad; f.t1 = max + pad;
   } else { const n = Date.now(); f.t0 = n - 10 * 365 * 86400000; f.t1 = n; }
 }
 
-// « 2008 » -> 2008-01-01 (début) ou 2008-12-31 (fin) ; « 2008-09 » -> mois ; date complète inchangée
-function lireDateSouple(s, estFin) {
+// « 2008 » -> 2008-01-01 (start) or 2008-12-31 (end); « 2008-09 » -> month; full date unchanged
+function parseFlexibleDate(s, isEnd) {
   s = (s || '').trim();
-  if (/^\d{4}$/.test(s)) return estFin ? `${s}-12-31` : `${s}-01-01`;
+  if (/^\d{4}$/.test(s)) return isEnd ? `${s}-12-31` : `${s}-01-01`;
   if (/^\d{4}-\d{2}$/.test(s)) {
-    if (!estFin) return s + '-01';
+    if (!isEnd) return s + '-01';
     const [y, m] = s.split('-').map(Number);
     return fmtISO(new Date(y, m, 0).getTime());
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   return '';
 }
-function anneeCourte(iso) { return iso ? iso.slice(0, 4) : ''; }
+function shortYear(iso) { return iso ? iso.slice(0, 4) : ''; }
 
-RENDUS.frise = renderFrise;
-function renderFrise() {
-  const f = state.frise;
-  if (f.t0 === null || f.t1 === null) cadrerFrise();
+RENDERERS.frise = renderTimeline;
+function renderTimeline() {
+  const f = state.timeline;
+  if (f.t0 === null || f.t1 === null) frameTimeline();
 
   app.innerHTML = `
   <div class="entete-vue"><h2>Frise chronologique</h2><span class="muted" id="frise-compte"></span></div>
@@ -47,8 +48,8 @@ function renderFrise() {
       <select id="f-emo" aria-label="Émotion"></select>
       <select id="f-prec" aria-label="Précision de la date"></select>
       <select id="f-statut" aria-label="En cours ou terminé"></select>
-      <input type="number" id="f-amin" placeholder="depuis (année)" aria-label="depuis l’année" value="${esc(f.fAnneeMin)}">
-      <input type="number" id="f-amax" placeholder="jusqu’à (année)" aria-label="jusqu’à l’année" value="${esc(f.fAnneeMax)}">
+      <input type="number" id="f-amin" placeholder="depuis (année)" aria-label="depuis l’année" value="${esc(f.fYearMin)}">
+      <input type="number" id="f-amax" placeholder="jusqu’à (année)" aria-label="jusqu’à l’année" value="${esc(f.fYearMax)}">
       <button type="button" class="lien" id="f-reset">Réinitialiser les filtres</button>
     </div>
     <div class="frise-controles">
@@ -57,11 +58,11 @@ function renderFrise() {
       <span class="separateur"></span>
       <div class="segmente" role="radiogroup" aria-label="Disposition">
         ${[['compacte', 'Compacte'], ['personne', 'Par personne'], ['tag', 'Par thème']].map(([v, l]) =>
-          `<button type="button" role="radio" data-dispo="${v}" aria-checked="${f.disposition === v}" class="${f.disposition === v ? 'actif' : ''}">${l}</button>`).join('')}
+          `<button type="button" role="radio" data-dispo="${v}" aria-checked="${f.layout === v}" class="${f.layout === v ? 'actif' : ''}">${l}</button>`).join('')}
       </div>
-      <label class="interrupteur" style="margin:0"><input type="checkbox" id="f-courbe" ${f.courbe ? 'checked' : ''}><span></span> Courbe des émotions</label>
-      <select id="f-courbe-emo" aria-label="Émotions de la courbe" ${f.courbe ? '' : 'hidden'}></select>
-      <label class="case" ${f.courbe ? '' : 'hidden'} id="f-courbe-hum-l"><input type="checkbox" id="f-courbe-hum" ${f.courbeHumeur ? 'checked' : ''}> humeur du jour</label>
+      <label class="interrupteur" style="margin:0"><input type="checkbox" id="f-courbe" ${f.curve ? 'checked' : ''}><span></span> Courbe des émotions</label>
+      <select id="f-courbe-emo" aria-label="Émotions de la courbe" ${f.curve ? '' : 'hidden'}></select>
+      <label class="case" ${f.curve ? '' : 'hidden'} id="f-courbe-hum-l"><input type="checkbox" id="f-courbe-hum" ${f.curveMood ? 'checked' : ''}> humeur du jour</label>
     </div>
     <div id="frise-wrap"><svg id="frise-svg" role="img" aria-label="Frise chronologique des événements"></svg></div>
     <div class="legende">
@@ -76,112 +77,112 @@ function renderFrise() {
   <div class="panneau" id="panneau-chapitres"></div>`;
 
   const $ = (id) => document.getElementById(id);
-  const remplirSelects = () => {
-    const opts = (vide, liste, courant, val = x => x, lib = x => x) =>
-      `<option value="">${vide}</option>` + liste.map(x => `<option value="${esc(val(x))}" ${courant === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
+  const fillSelects = () => {
+    const opts = (empty, list, current, val = x => x, lib = x => x) =>
+      `<option value="">${empty}</option>` + list.map(x => `<option value="${esc(val(x))}" ${current === val(x) ? 'selected' : ''}>${esc(lib(x))}</option>`).join('');
     const alpha = (l) => [...l].sort((a, b) => a.localeCompare(b, 'fr'));
-    $('f-pers').innerHTML = opts('Toutes les personnes', personnesTriees(), f.fPersonne, p => p.id, p => p.nom);
-    $('f-tag').innerHTML = opts('Tous les tags', alpha(tousTags()), f.fTag);
-    $('f-emo').innerHTML = opts('Toutes les émotions', alpha(toutesEmotions()), f.fEmotion);
-    $('f-prec').innerHTML = opts('Toutes les précisions', PRECISIONS, f.fPrecision, x => x, x => PRECISION_LIBELLE[x]);
-    $('f-statut').innerHTML = opts('En cours ou non', STATUTS, f.fStatut, x => x[0], x => x[1]);
-    $('f-courbe-emo').innerHTML = opts('5 émotions principales', alpha(toutesEmotions()), f.courbeEmotion);
+    $('f-pers').innerHTML = opts('Toutes les personnes', sortedPersons(), f.fPerson, p => p.id, p => p.nom);
+    $('f-tag').innerHTML = opts('Tous les tags', alpha(allTags()), f.fTag);
+    $('f-emo').innerHTML = opts('Toutes les émotions', alpha(allEmotions()), f.fEmotion);
+    $('f-prec').innerHTML = opts('Toutes les précisions', PRECISION_VALUES, f.fPrecision, x => x, x => PRECISION_LABELS[x]);
+    $('f-statut').innerHTML = opts('En cours ou non', STATUSES, f.fStatus, x => x[0], x => x[1]);
+    $('f-courbe-emo').innerHTML = opts('5 émotions principales', alpha(allEmotions()), f.curveEmotion);
   };
-  remplirSelects();
+  fillSelects();
 
   const svg = $('frise-svg');
   const W = () => svg.clientWidth || 1000;
-  const ML = () => f.disposition === 'compacte' ? 50 : 140;
+  const ML = () => f.layout === 'compacte' ? 50 : 140;
   const MR = 20;
   const x = (ms) => ML() + (ms - f.t0) / (f.t1 - f.t0) * (W() - ML() - MR);
   const invx = (px) => f.t0 + (px - ML()) / (W() - ML() - MR) * (f.t1 - f.t0);
-  const CHAMPS = [['f-pers', 'fPersonne'], ['f-tag', 'fTag'], ['f-emo', 'fEmotion'], ['f-prec', 'fPrecision'], ['f-statut', 'fStatut'], ['f-amin', 'fAnneeMin'], ['f-amax', 'fAnneeMax']];
+  const FIELDS = [['f-pers', 'fPerson'], ['f-tag', 'fTag'], ['f-emo', 'fEmotion'], ['f-prec', 'fPrecision'], ['f-statut', 'fStatus'], ['f-amin', 'fYearMin'], ['f-amax', 'fYearMax']];
 
-  function dessiner() {
+  function draw() {
     if (!document.contains(svg)) return;
-    for (const [id, key] of CHAMPS) $(id).classList.toggle('actif', !!f[key]);
-    const filtres = { personne: f.fPersonne, tag: f.fTag, emotion: f.fEmotion, precision: f.fPrecision, statut: f.fStatut, anneeMin: f.fAnneeMin, anneeMax: f.fAnneeMax };
-    const tous = state.journal.events;
-    const evs = tous.filter(ev => evPasseFiltres(ev, filtres));
-    const connusEv = evs.filter(ev => evSpan(ev).connu);
-    const inconnus = evs.filter(ev => !evSpan(ev).connu);
+    for (const [id, key] of FIELDS) $(id).classList.toggle('actif', !!f[key]);
+    const filters = { person: f.fPerson, tag: f.fTag, emotion: f.fEmotion, precision: f.fPrecision, status: f.fStatus, yearMin: f.fYearMin, yearMax: f.fYearMax };
+    const all = state.journal.events;
+    const evs = all.filter(ev => passesFilters(ev, filters));
+    const knownEvents = evs.filter(ev => evSpan(ev).known);
+    const unknownEvents = evs.filter(ev => !evSpan(ev).known);
     $('frise-compte').textContent =
-      `${evs.length} événement(s) affiché(s)${evs.length !== tous.length ? ' sur ' + tous.length : ''}${inconnus.length ? ` · ${inconnus.length} sans date` : ''}`;
+      `${evs.length} événement(s) affiché(s)${evs.length !== all.length ? ' sur ' + all.length : ''}${unknownEvents.length ? ` · ${unknownEvents.length} sans date` : ''}`;
 
-    const chapitres = state.journal.chapitres.filter(c => c.debut);
+    const chapters = state.journal.chapitres.filter(c => c.debut);
     const Y_AXE = 22;
-    const Y0 = chapitres.length ? 52 : 30;     // début de la zone des événements
+    const Y0 = chapters.length ? 52 : 30;     // start of the event zone
     const CHAR_W = 5.8, laneH = 24, GAP = 8;
 
-    // ---- géométrie de chaque événement
+    // ---- geometry of each event
     const geom = (ev) => {
       const s = evSpan(ev);
-      const type = estPeriode(ev) ? 'periode' : ev.debut.precision;
+      const type = isPeriod(ev) ? 'periode' : ev.debut.precision;
       const labelW = ev.titre.length * CHAR_W + 16;
       const x1 = x(s.inf), x2 = Math.max(x(s.sup), x1 + 5);
       return { ev, x1, x2, type, labelW, inside: type !== 'exacte' && (x2 - x1) > labelW + 10 };
     };
-    // ---- rangement en lignes sans chevauchement (étiquettes comprises)
-    const ranger = (items) => {
+    // ---- row packing without overlap (labels included)
+    const arrange = (items) => {
       const lanes = [];
       for (const it of items.sort((a, b) => a.x1 - b.x1)) {
-        const finMarqueur = it.type === 'exacte' ? it.x1 + 10 : it.x2;
-        const finOccupee = it.inside ? it.x2 : finMarqueur + it.labelW;
+        const markerEnd = it.type === 'exacte' ? it.x1 + 10 : it.x2;
+        const occupiedEnd = it.inside ? it.x2 : markerEnd + it.labelW;
         let lane = lanes.find(l => l.lastX < it.x1 - GAP);
         if (!lane) { lane = { lastX: -1e9, y: lanes.length }; lanes.push(lane); }
-        it.lane = lane.y; lane.lastX = finOccupee;
+        it.lane = lane.y; lane.lastX = occupiedEnd;
       }
       return Math.max(1, lanes.length);
     };
 
-    // ---- groupes : un seul (compacte) ou un par personne / par thème
-    let groupes;
-    if (f.disposition === 'compacte') groupes = [{ nom: '', evs: connusEv }];
+    // ---- groups: a single one (compacte) or one per person / per theme
+    let groups;
+    if (f.layout === 'compacte') groups = [{ name: '', evs: knownEvents }];
     else {
-      const cle = f.disposition === 'personne' ? (ev) => (ev.personnes || []) : (ev) => (ev.tags || []);
-      const noms = f.disposition === 'personne'
-        ? personnesTriees().map(p => ({ id: p.id, nom: p.nom }))
-        : [...new Set(connusEv.flatMap(e => e.tags || []))].sort((a, b) => a.localeCompare(b, 'fr')).map(t => ({ id: t, nom: '#' + t }));
-      groupes = noms.map(g => ({ nom: g.nom, evs: connusEv.filter(ev => cle(ev).includes(g.id)) })).filter(g => g.evs.length);
-      const sans = connusEv.filter(ev => !cle(ev).length);
-      if (sans.length) groupes.push({ nom: f.disposition === 'personne' ? 'Sans personne' : 'Sans thème', evs: sans });
+      const keyFn = f.layout === 'personne' ? (ev) => (ev.personnes || []) : (ev) => (ev.tags || []);
+      const names = f.layout === 'personne'
+        ? sortedPersons().map(p => ({ id: p.id, name: p.nom }))
+        : [...new Set(knownEvents.flatMap(e => e.tags || []))].sort((a, b) => a.localeCompare(b, 'fr')).map(t => ({ id: t, name: '#' + t }));
+      groups = names.map(g => ({ name: g.name, evs: knownEvents.filter(ev => keyFn(ev).includes(g.id)) })).filter(g => g.evs.length);
+      const ungrouped = knownEvents.filter(ev => !keyFn(ev).length);
+      if (ungrouped.length) groups.push({ name: f.layout === 'personne' ? 'Sans personne' : 'Sans thème', evs: ungrouped });
     }
     let y = Y0;
     const items = [];
-    for (const g of groupes) {
+    for (const g of groups) {
       const its = g.evs.map(geom);
-      const n = ranger(its);
-      g.y = y; g.h = n * laneH + (f.disposition === 'compacte' ? 0 : 10);
-      for (const it of its) { it.y = y + it.lane * laneH + (f.disposition === 'compacte' ? 0 : 5); items.push(it); }
+      const n = arrange(its);
+      g.y = y; g.h = n * laneH + (f.layout === 'compacte' ? 0 : 10);
+      for (const it of its) { it.y = y + it.lane * laneH + (f.layout === 'compacte' ? 0 : 5); items.push(it); }
       y += g.h;
     }
-    if (!groupes.length) y += laneH;
-    const finEvenements = y + 6;
+    if (!groups.length) y += laneH;
+    const eventsEndY = y + 6;
 
-    // ---- courbe des émotions
-    const COURBE_H = f.courbe ? 150 : 0;
-    const yCourbe0 = finEvenements + 14;
-    const zoneInconnueH = inconnus.length ? 46 : 0;
-    const yInconnus = yCourbe0 + (COURBE_H ? COURBE_H + 14 : 0);
-    const hauteur = Math.max(160, yInconnus + zoneInconnueH + 12);
-    svg.setAttribute('height', hauteur);
-    svg.setAttribute('viewBox', `0 0 ${W()} ${hauteur}`);
+    // ---- emotion curve
+    const COURBE_H = f.curve ? 150 : 0;
+    const curveTopY = eventsEndY + 14;
+    const unknownZoneH = unknownEvents.length ? 46 : 0;
+    const unknownZoneY = curveTopY + (COURBE_H ? COURBE_H + 14 : 0);
+    const height = Math.max(160, unknownZoneY + unknownZoneH + 12);
+    svg.setAttribute('height', height);
+    svg.setAttribute('viewBox', `0 0 ${W()} ${height}`);
 
     let out = `<defs><linearGradient id="grad-en-cours" x1="0" x2="1" y1="0" y2="0">
-      <stop offset="0" stop-color="${COULEURS_EV.periode}"/><stop offset="0.85" stop-color="${COULEURS_EV.periode}"/>
-      <stop offset="1" stop-color="${COULEURS_EV.periode}" stop-opacity="0.25"/></linearGradient></defs>`;
-    // chapitres (en fond)
-    chapitres.forEach((c, i) => {
+      <stop offset="0" stop-color="${EVENT_COLORS.periode}"/><stop offset="0.85" stop-color="${EVENT_COLORS.periode}"/>
+      <stop offset="1" stop-color="${EVENT_COLORS.periode}" stop-opacity="0.25"/></linearGradient></defs>`;
+    // chapters (in the background)
+    chapters.forEach((c, i) => {
       const a = x(parseISO(c.debut)), b = x(parseISO(c.fin || fmtISO(Date.now())) + 86400000);
       if (b < ML() || a > W() - MR) return;
       const xa = Math.max(a, ML()), xb = Math.min(b, W() - MR);
-      const coul = c.couleur || COULEURS_CHAPITRES[i % COULEURS_CHAPITRES.length];
-      out += `<rect class="chapitre" data-chap="${c.id}" x="${xa}" y="${Y_AXE + 4}" width="${Math.max(xb - xa, 2)}" height="${hauteur - Y_AXE - 10}" fill="${coul}" opacity="0.07"><title>${esc(c.nom)}</title></rect>
-              <rect class="chapitre" data-chap="${c.id}" x="${xa}" y="${Y_AXE + 6}" width="${Math.max(xb - xa, 2)}" height="18" rx="4" fill="${coul}" opacity="0.85"><title>${esc(c.nom)} (${anneeCourte(c.debut)}–${anneeCourte(c.fin) || 'aujourd’hui'})</title></rect>`;
+      const color = c.couleur || CHAPTER_COLORS[i % CHAPTER_COLORS.length];
+      out += `<rect class="chapitre" data-chap="${c.id}" x="${xa}" y="${Y_AXE + 4}" width="${Math.max(xb - xa, 2)}" height="${height - Y_AXE - 10}" fill="${color}" opacity="0.07"><title>${esc(c.nom)}</title></rect>
+              <rect class="chapitre" data-chap="${c.id}" x="${xa}" y="${Y_AXE + 6}" width="${Math.max(xb - xa, 2)}" height="18" rx="4" fill="${color}" opacity="0.85"><title>${esc(c.nom)} (${shortYear(c.debut)}–${shortYear(c.fin) || 'aujourd’hui'})</title></rect>`;
       if (xb - xa > 30) out += `<text class="chap-label" x="${xa + 6}" y="${Y_AXE + 19}" font-size="10.5">${esc(c.nom.slice(0, Math.floor((xb - xa - 10) / 6)))}</text>`;
     });
 
-    // axe du temps
+    // time axis
     const span = f.t1 - f.t0;
     const step = STEP_MS.find(s => span / s <= Math.max(4, (W() - ML()) / 90)) || STEP_MS[STEP_MS.length - 1];
     let t = Math.ceil(f.t0 / step) * step;
@@ -190,213 +191,213 @@ function renderFrise() {
       if (px >= ML()) {
         const d = new Date(t);
         const lbl = (step >= 365 * 86400000) ? String(d.getFullYear())
-          : (step >= 30 * 86400000) ? MOIS[d.getMonth()] + ' ' + d.getFullYear()
-          : d.getDate() + ' ' + MOIS[d.getMonth()];
-        out += `<line x1="${px}" y1="${Y_AXE}" x2="${px}" y2="${hauteur - 8}"/>
+          : (step >= 30 * 86400000) ? MONTHS[d.getMonth()] + ' ' + d.getFullYear()
+          : d.getDate() + ' ' + MONTHS[d.getMonth()];
+        out += `<line x1="${px}" y1="${Y_AXE}" x2="${px}" y2="${height - 8}"/>
                 <text x="${px}" y="${Y_AXE - 8}" font-size="10" text-anchor="middle">${lbl}</text>`;
       }
       t += step;
     }
     out += `<line class="axe" x1="${ML()}" y1="${Y_AXE}" x2="${W() - MR}" y2="${Y_AXE}"/>`;
 
-    // en-têtes de groupes
-    if (f.disposition !== 'compacte') {
-      groupes.forEach((g, i) => {
+    // group headers
+    if (f.layout !== 'compacte') {
+      groups.forEach((g, i) => {
         if (i) out += `<line class="sep-groupe" x1="8" y1="${g.y}" x2="${W() - MR}" y2="${g.y}"/>`;
-        out += `<text class="nom-groupe" x="10" y="${g.y + Math.min(g.h / 2, 16) + 4}" font-size="11.5">${esc(g.nom.slice(0, 20))}</text>`;
+        out += `<text class="nom-groupe" x="10" y="${g.y + Math.min(g.h / 2, 16) + 4}" font-size="11.5">${esc(g.name.slice(0, 20))}</text>`;
       });
     }
     if (!evs.length) out += `<text x="${W() / 2}" y="${Y0 + 16}" font-size="13" text-anchor="middle" class="vide">Aucun événement ne correspond aux filtres.</text>`;
 
-    // événements
+    // events
     for (const it of items) {
       const yy = it.y;
-      const c = COULEURS_EV[it.type];
-      const titre = esc(it.ev.titre);
+      const c = EVENT_COLORS[it.type];
+      const title = esc(it.ev.titre);
       const info = esc(it.ev.debut.label || '');
-      const sel = f.selection === it.ev.id ? ' selectionne' : '';
+      const selClass = f.selection === it.ev.id ? ' selectionne' : '';
       if (it.type === 'periode') {
         const w = Math.max(it.x2 - it.x1, 10);
-        if (estEnCours(it.ev)) {
-          // en cours : barre jusqu'à aujourd'hui, extrémité droite en fondu + flèche
-          out += `<rect class="ev-item${sel}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${w}" height="14" rx="7" fill="url(#grad-en-cours)" opacity="0.85"><title>${titre} — en cours depuis ${info || fmtJoli(it.ev.debut.borneInf)}</title></rect>
+        if (isOngoing(it.ev)) {
+          // ongoing: bar up to today, faded right end + arrow
+          out += `<rect class="ev-item${selClass}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${w}" height="14" rx="7" fill="url(#grad-en-cours)" opacity="0.85"><title>${title} — en cours depuis ${info || fmtPretty(it.ev.debut.borneInf)}</title></rect>
                   <path class="fleche-en-cours" d="M${it.x1 + w + 2} ${yy + 2} l6 5 l-6 5" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
         } else {
-          out += `<rect class="ev-item${sel}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${w}" height="14" rx="7" fill="${c}" opacity="0.85"><title>${titre}</title></rect>`;
+          out += `<rect class="ev-item${selClass}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${w}" height="14" rx="7" fill="${c}" opacity="0.85"><title>${title}</title></rect>`;
         }
         out += it.inside
-          ? `<text class="ev-label-in" x="${(it.x1 + it.x2) / 2}" y="${yy + 10.5}" font-size="10.5" text-anchor="middle">${titre}</text>`
-          : `<text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x2 + (estEnCours(it.ev) ? 14 : 7)}" y="${yy + 10.5}" font-size="10.5">${titre}</text>`;
+          ? `<text class="ev-label-in" x="${(it.x1 + it.x2) / 2}" y="${yy + 10.5}" font-size="10.5" text-anchor="middle">${title}</text>`
+          : `<text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x2 + (isOngoing(it.ev) ? 14 : 7)}" y="${yy + 10.5}" font-size="10.5">${title}</text>`;
       } else if (it.type === 'exacte') {
-        out += `<circle class="ev-item${sel}" data-ev="${it.ev.id}" cx="${it.x1}" cy="${yy + 7}" r="5.5" fill="${c}" stroke-width="1.5"><title>${titre} — ${info}</title></circle>
-                <text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x1 + 10}" y="${yy + 10.5}" font-size="10.5">${titre}</text>`;
+        out += `<circle class="ev-item${selClass}" data-ev="${it.ev.id}" cx="${it.x1}" cy="${yy + 7}" r="5.5" fill="${c}" stroke-width="1.5"><title>${title} — ${info}</title></circle>
+                <text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x1 + 10}" y="${yy + 10.5}" font-size="10.5">${title}</text>`;
       } else {
         const op = it.type === 'fourchette' ? 0.16 : 0.26;
-        out += `<rect class="ev-item${sel}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${Math.max(it.x2 - it.x1, 12)}" height="14" rx="4" fill="${c}" opacity="${op}" stroke="${c}" stroke-opacity="0.55" stroke-width="1"><title>${titre} — ${info}</title></rect>
-                <circle class="ev-item" data-ev="${it.ev.id}" cx="${it.x1}" cy="${yy + 7}" r="4" fill="${c}" stroke-width="1"><title>${titre} — ${info}</title></circle>`;
+        out += `<rect class="ev-item${selClass}" data-ev="${it.ev.id}" x="${it.x1}" y="${yy}" width="${Math.max(it.x2 - it.x1, 12)}" height="14" rx="4" fill="${c}" opacity="${op}" stroke="${c}" stroke-opacity="0.55" stroke-width="1"><title>${title} — ${info}</title></rect>
+                <circle class="ev-item" data-ev="${it.ev.id}" cx="${it.x1}" cy="${yy + 7}" r="4" fill="${c}" stroke-width="1"><title>${title} — ${info}</title></circle>`;
         out += it.inside
-          ? `<text class="ev-label" x="${(it.x1 + it.x2) / 2}" y="${yy + 10.5}" font-size="10.5" text-anchor="middle" pointer-events="none">${titre}</text>`
-          : `<text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x2 + 7}" y="${yy + 10.5}" font-size="10.5">${titre}</text>`;
+          ? `<text class="ev-label" x="${(it.x1 + it.x2) / 2}" y="${yy + 10.5}" font-size="10.5" text-anchor="middle" pointer-events="none">${title}</text>`
+          : `<text class="ev-item ev-label" data-ev="${it.ev.id}" x="${it.x2 + 7}" y="${yy + 10.5}" font-size="10.5">${title}</text>`;
       }
       if (it.ev.aAborder) out += `<text x="${it.x1 - 4}" y="${yy + 2}" font-size="10" text-anchor="end" class="epingle">📌</text>`;
     }
 
-    // courbe des émotions (intensité au fil du temps) + humeur du jour
+    // emotion curve (intensity over time) + mood of the day
     if (COURBE_H) {
-      const y0 = yCourbe0, h = COURBE_H - 20;
+      const y0 = curveTopY, h = COURBE_H - 20;
       const yv = (v) => y0 + 16 + h - (v / 10) * h;
       out += `<rect class="fond-courbe" x="${ML()}" y="${y0}" width="${W() - ML() - MR}" height="${COURBE_H}" rx="8"/>
               <clipPath id="clip-courbe"><rect x="${ML()}" y="${y0}" width="${W() - ML() - MR}" height="${COURBE_H}"/></clipPath>`;
       for (const v of [0, 5, 10]) out += `<text x="${ML() - 6}" y="${yv(v) + 3}" font-size="9" text-anchor="end">${v}</text><line class="grille-courbe" x1="${ML()}" y1="${yv(v)}" x2="${W() - MR}" y2="${yv(v)}"/>`;
       out += '<g clip-path="url(#clip-courbe)">';
-      const emos = f.courbeEmotion ? [f.courbeEmotion] : toutesEmotions().slice(0, 5);
-      const legende = [];
-      emos.forEach((nom, i) => {
-        const pts = connusEv.flatMap(ev => (ev.emotions || []).filter(e => e.nom.toLowerCase() === nom.toLowerCase())
+      const emotionNames = f.curveEmotion ? [f.curveEmotion] : allEmotions().slice(0, 5);
+      const legend = [];
+      emotionNames.forEach((name, i) => {
+        const points = knownEvents.flatMap(ev => (ev.emotions || []).filter(e => e.nom.toLowerCase() === name.toLowerCase())
           .map(e => { const s = evSpan(ev); return { t: (s.inf + s.sup) / 2, v: e.intensite, ev }; }))
           .sort((a, b) => a.t - b.t);
-        if (!pts.length) return;
-        const c = COULEURS_COURBES[i % COULEURS_COURBES.length];
-        legende.push([nom, c]);
-        out += `<polyline class="courbe" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" points="${pts.map(p => `${x(p.t)},${yv(p.v)}`).join(' ')}"/>`;
-        for (const p of pts) out += `<circle class="ev-item point-courbe" data-ev="${p.ev.id}" cx="${x(p.t)}" cy="${yv(p.v)}" r="3.5" fill="${c}"><title>${esc(nom)} ${p.v}/10 — ${esc(p.ev.titre)}</title></circle>`;
+        if (!points.length) return;
+        const color = CURVE_COLORS[i % CURVE_COLORS.length];
+        legend.push([name, color]);
+        out += `<polyline class="courbe" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" points="${points.map(p => `${x(p.t)},${yv(p.v)}`).join(' ')}"/>`;
+        for (const p of points) out += `<circle class="ev-item point-courbe" data-ev="${p.ev.id}" cx="${x(p.t)}" cy="${yv(p.v)}" r="3.5" fill="${color}"><title>${esc(name)} ${p.v}/10 — ${esc(p.ev.titre)}</title></circle>`;
       });
-      if (f.courbeHumeur && state.journal.humeurs.length) {
-        const pts = [...state.journal.humeurs].sort((a, b) => a.date.localeCompare(b.date)).map(hm => ({ t: parseISO(hm.date) + 43200000, v: hm.note, hm }));
-        legende.push(['humeur du jour', 'var(--attenue)']);
-        out += `<polyline class="courbe-humeur" fill="none" stroke-width="1.5" stroke-dasharray="4 3" points="${pts.map(p => `${x(p.t)},${yv(p.v)}`).join(' ')}"/>`;
-        for (const p of pts) out += `<circle class="point-humeur" cx="${x(p.t)}" cy="${yv(p.v)}" r="2.5"><title>${fmtJoli(p.hm.date)} : humeur ${p.v}/10${p.hm.mot ? ' — ' + esc(p.hm.mot) : ''}</title></circle>`;
+      if (f.curveMood && state.journal.humeurs.length) {
+        const points = [...state.journal.humeurs].sort((a, b) => a.date.localeCompare(b.date)).map(hm => ({ t: parseISO(hm.date) + 43200000, v: hm.note, hm }));
+        legend.push(['humeur du jour', 'var(--attenue)']);
+        out += `<polyline class="courbe-humeur" fill="none" stroke-width="1.5" stroke-dasharray="4 3" points="${points.map(p => `${x(p.t)},${yv(p.v)}`).join(' ')}"/>`;
+        for (const p of points) out += `<circle class="point-humeur" cx="${x(p.t)}" cy="${yv(p.v)}" r="2.5"><title>${fmtPretty(p.hm.date)} : humeur ${p.v}/10${p.hm.mot ? ' — ' + esc(p.hm.mot) : ''}</title></circle>`;
       }
       out += '</g>';
       let lx = ML() + 10;
-      for (const [nom, c] of legende) {
-        out += `<circle cx="${lx}" cy="${y0 + 11}" r="4" style="fill:${c}"/><text x="${lx + 8}" y="${y0 + 14}" font-size="10.5">${esc(nom)}</text>`;
-        lx += nom.length * 6 + 28;
+      for (const [name, color] of legend) {
+        out += `<circle cx="${lx}" cy="${y0 + 11}" r="4" style="fill:${color}"/><text x="${lx + 8}" y="${y0 + 14}" font-size="10.5">${esc(name)}</text>`;
+        lx += name.length * 6 + 28;
       }
-      if (!legende.length) out += `<text x="${ML() + 10}" y="${y0 + 14}" font-size="10.5">Aucune émotion notée sur les événements affichés.</text>`;
+      if (!legend.length) out += `<text x="${ML() + 10}" y="${y0 + 14}" font-size="10.5">Aucune émotion notée sur les événements affichés.</text>`;
     }
 
-    // zone dates inconnues (bande compacte en bas)
-    if (inconnus.length) {
-      const zy = yInconnus;
-      out += `<rect class="zone-inconnue" x="${ML()}" y="${zy}" width="${W() - ML() - MR}" height="${zoneInconnueH - 12}" stroke-dasharray="4 3" rx="6"/>
+    // unknown dates zone (compact band at the bottom)
+    if (unknownEvents.length) {
+      const zy = unknownZoneY;
+      out += `<rect class="zone-inconnue" x="${ML()}" y="${zy}" width="${W() - ML() - MR}" height="${unknownZoneH - 12}" stroke-dasharray="4 3" rx="6"/>
               <text x="${ML() + 8}" y="${zy + 15}" font-size="10" font-style="italic">date inconnue</text>`;
-      const dispo = Math.max(W() - ML() - MR - 100, 80);
-      const esp = Math.min(170, dispo / inconnus.length);
-      inconnus.forEach((ev, i) => {
-        const cx = ML() + 100 + esp * i + esp / 2;
-        const sel = f.selection === ev.id ? ' selectionne' : '';
-        out += `<circle class="ev-item${sel}" data-ev="${ev.id}" cx="${cx}" cy="${zy + 26}" r="5" fill="#98a2b3" stroke-width="1.2"><title>${esc(ev.titre)}</title></circle>
-                <text class="ev-item ev-label" data-ev="${ev.id}" x="${cx + 9}" y="${zy + 30}" font-size="10.5">${esc(ev.titre.slice(0, Math.max(6, Math.floor((esp - 20) / 6))))}</text>`;
+      const availableWidth = Math.max(W() - ML() - MR - 100, 80);
+      const spacing = Math.min(170, availableWidth / unknownEvents.length);
+      unknownEvents.forEach((ev, i) => {
+        const cx = ML() + 100 + spacing * i + spacing / 2;
+        const selClass = f.selection === ev.id ? ' selectionne' : '';
+        out += `<circle class="ev-item${selClass}" data-ev="${ev.id}" cx="${cx}" cy="${zy + 26}" r="5" fill="#98a2b3" stroke-width="1.2"><title>${esc(ev.titre)}</title></circle>
+                <text class="ev-item ev-label" data-ev="${ev.id}" x="${cx + 9}" y="${zy + 30}" font-size="10.5">${esc(ev.titre.slice(0, Math.max(6, Math.floor((spacing - 20) / 6))))}</text>`;
       });
     }
     svg.innerHTML = out;
   }
-  f.redessiner = dessiner;
-  state.majVue = () => { remplirSelects(); dessiner(); renderChapitres(); };
-  dessiner();
-  renderChapitres();
+  f.redraw = draw;
+  state.refreshView = () => { fillSelects(); draw(); renderChapters(); };
+  draw();
+  renderChapters();
 
   // ---- interactions
   svg.addEventListener('click', (e) => {
-    if (glisse.aBouge) return;
-    const ev = trouverEv(e.target.dataset?.ev);
-    if (ev) return ouvrirEditeur(ev);
+    if (dragState.moved) return;
+    const ev = findEvent(e.target.dataset?.ev);
+    if (ev) return openEditor(ev);
     const chap = e.target.dataset?.chap;
-    if (chap) editerChapitre(chap);
+    if (chap) editChapter(chap);
   });
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
     const rect = svg.getBoundingClientRect();
-    zoomer(e.deltaY > 0 ? 1.25 : 0.8, invx((e.clientX - rect.left) * (W() / rect.width)));
+    zoom(e.deltaY > 0 ? 1.25 : 0.8, invx((e.clientX - rect.left) * (W() / rect.width)));
   }, { passive: false });
   svg.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
-    glisse.actif = { x: e.clientX, t0: f.t0, t1: f.t1, largeur: W() - ML() - MR, id: e.pointerId };
-    glisse.aBouge = false;
+    dragState.active = { x: e.clientX, t0: f.t0, t1: f.t1, width: W() - ML() - MR, id: e.pointerId };
+    dragState.moved = false;
   });
 
-  function zoomer(facteur, center = (f.t0 + f.t1) / 2) {
+  function zoom(factor, center = (f.t0 + f.t1) / 2) {
     const minSpan = 30 * 86400000, maxSpan = 120 * 365 * 86400000;
-    let n0 = center - (center - f.t0) * facteur, n1 = center + (f.t1 - center) * facteur;
+    let n0 = center - (center - f.t0) * factor, n1 = center + (f.t1 - center) * factor;
     if (n1 - n0 < minSpan) { const m = (n0 + n1) / 2; n0 = m - minSpan / 2; n1 = m + minSpan / 2; }
     if (n1 - n0 > maxSpan) { const m = (n0 + n1) / 2; n0 = m - maxSpan / 2; n1 = m + maxSpan / 2; }
-    f.t0 = n0; f.t1 = n1; dessiner();
+    f.t0 = n0; f.t1 = n1; draw();
   }
-  $('z-in').addEventListener('click', () => zoomer(0.7));
-  $('z-out').addEventListener('click', () => zoomer(1.4));
-  $('z-all').addEventListener('click', () => { cadrerFrise(); dessiner(); });
+  $('z-in').addEventListener('click', () => zoom(0.7));
+  $('z-out').addEventListener('click', () => zoom(1.4));
+  $('z-all').addEventListener('click', () => { frameTimeline(); draw(); });
 
-  for (const [id, key] of CHAMPS) $(id).addEventListener('input', (e) => { f[key] = e.target.value; dessiner(); });
-  $('f-reset').addEventListener('click', () => { for (const [, key] of CHAMPS) f[key] = ''; renderFrise(); });
+  for (const [id, key] of FIELDS) $(id).addEventListener('input', (e) => { f[key] = e.target.value; draw(); });
+  $('f-reset').addEventListener('click', () => { for (const [, key] of FIELDS) f[key] = ''; renderTimeline(); });
   app.querySelectorAll('[data-dispo]').forEach(b => b.addEventListener('click', () => {
-    f.disposition = b.dataset.dispo;
+    f.layout = b.dataset.dispo;
     app.querySelectorAll('[data-dispo]').forEach(x => { x.classList.toggle('actif', x === b); x.setAttribute('aria-checked', x === b); });
-    dessiner();
+    draw();
   }));
   $('f-courbe').addEventListener('change', (e) => {
-    f.courbe = e.target.checked;
-    $('f-courbe-emo').hidden = !f.courbe; $('f-courbe-hum-l').hidden = !f.courbe;
-    dessiner();
+    f.curve = e.target.checked;
+    $('f-courbe-emo').hidden = !f.curve; $('f-courbe-hum-l').hidden = !f.curve;
+    draw();
   });
-  $('f-courbe-emo').addEventListener('input', (e) => { f.courbeEmotion = e.target.value; dessiner(); });
-  $('f-courbe-hum').addEventListener('change', (e) => { f.courbeHumeur = e.target.checked; dessiner(); });
+  $('f-courbe-emo').addEventListener('input', (e) => { f.curveEmotion = e.target.value; draw(); });
+  $('f-courbe-hum').addEventListener('change', (e) => { f.curveMood = e.target.checked; draw(); });
 }
 
-// glisser-déplacer (souris, doigt, stylet) : écouteurs posés une seule fois
-const glisse = { actif: null, aBouge: false };
+// drag to pan (mouse, finger, stylus): listeners attached only once
+const dragState = { active: null, moved: false };
 window.addEventListener('pointermove', (e) => {
-  const d = glisse.actif;
+  const d = dragState.active;
   if (!d || e.pointerId !== d.id) return;
   const dx = e.clientX - d.x;
-  if (!glisse.aBouge && Math.abs(dx) > 4) {
-    glisse.aBouge = true;
+  if (!dragState.moved && Math.abs(dx) > 4) {
+    dragState.moved = true;
     const svg = document.getElementById('frise-svg');
     svg?.classList.add('glisse');
-    try { svg?.setPointerCapture(e.pointerId); } catch { /* pointeur déjà relâché */ }
+    try { svg?.setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
   }
-  if (!glisse.aBouge) return;
-  const dms = -dx / d.largeur * (d.t1 - d.t0);
-  state.frise.t0 = d.t0 + dms; state.frise.t1 = d.t1 + dms;
-  state.frise.redessiner?.();
+  if (!dragState.moved) return;
+  const dms = -dx / d.width * (d.t1 - d.t0);
+  state.timeline.t0 = d.t0 + dms; state.timeline.t1 = d.t1 + dms;
+  state.timeline.redraw?.();
 });
-const finGlisse = () => {
-  glisse.actif = null;
+const endDrag = () => {
+  dragState.active = null;
   document.getElementById('frise-svg')?.classList.remove('glisse');
-  setTimeout(() => { glisse.aBouge = false; }, 0);
+  setTimeout(() => { dragState.moved = false; }, 0);
 };
-window.addEventListener('pointerup', finGlisse);
-window.addEventListener('pointercancel', finGlisse);
-window.addEventListener('resize', () => { if (state.vue === 'frise') state.frise.redessiner?.(); });
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+window.addEventListener('resize', () => { if (state.view === 'frise') state.timeline.redraw?.(); });
 
-// ---------- chapitres de vie ----------
-let chapitreEdite = null;
-function editerChapitre(id) {
-  chapitreEdite = id;
-  renderChapitres();
+// ---------- life chapters ----------
+let editedChapterId = null;
+function editChapter(id) {
+  editedChapterId = id;
+  renderChapters();
   const p = document.getElementById('panneau-chapitres');
   p?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   p?.querySelector('#ch-nom')?.focus();
 }
-function renderChapitres() {
+function renderChapters() {
   const el = document.getElementById('panneau-chapitres');
   if (!el) return;
   const chs = [...state.journal.chapitres].sort((a, b) => (a.debut || '').localeCompare(b.debut || ''));
-  const c = chs.find(x => x.id === chapitreEdite) || null;
-  const coulDefaut = COULEURS_CHAPITRES[chs.length % COULEURS_CHAPITRES.length];
+  const c = chs.find(x => x.id === editedChapterId) || null;
+  const defaultColor = CHAPTER_COLORS[chs.length % CHAPTER_COLORS.length];
   el.innerHTML = `
     <div class="entete-vue"><h3 style="margin:0">Chapitres de vie</h3>
       <span class="muted">De grandes périodes (enfance, études, un lieu, une relation) affichées en fond de frise.</span></div>
     <div class="liste-chapitres">
-      ${chs.map(x => `<button type="button" class="chip-chapitre ${x.id === chapitreEdite ? 'actif' : ''}" data-id="${x.id}" style="--c:${x.couleur}">
-        <i></i>${esc(x.nom)} <span class="muted">${anneeCourte(x.debut)}–${anneeCourte(x.fin) || 'auj.'}</span></button>`).join('') || '<span class="muted">Aucun chapitre pour l’instant.</span>'}
+      ${chs.map(x => `<button type="button" class="chip-chapitre ${x.id === editedChapterId ? 'actif' : ''}" data-id="${x.id}" style="--c:${x.couleur}">
+        <i></i>${esc(x.nom)} <span class="muted">${shortYear(x.debut)}–${shortYear(x.fin) || 'auj.'}</span></button>`).join('') || '<span class="muted">Aucun chapitre pour l’instant.</span>'}
     </div>
     <form id="form-chapitre" class="ligne form-chapitre" autocomplete="off">
       <div style="flex:2"><label for="ch-nom">${c ? 'Modifier le chapitre' : 'Nouveau chapitre'}</label><input type="text" id="ch-nom" placeholder="ex. : Années collège, Vie à Paris…" value="${esc(c?.nom || '')}"></div>
       <div><label for="ch-debut">Début</label><input type="text" id="ch-debut" placeholder="2008 ou 2008-09" value="${esc(c?.debut || '')}"></div>
       <div><label for="ch-fin">Fin</label><input type="text" id="ch-fin" placeholder="vide = en cours" value="${esc(c?.fin || '')}"></div>
       <div style="flex:0 0 auto;min-width:0"><label>Couleur</label><div class="palette">
-        ${COULEURS_CHAPITRES.map(col => `<label><input type="radio" name="ch-coul" value="${col}" ${(c?.couleur || coulDefaut) === col ? 'checked' : ''}><span style="background:${col}"></span></label>`).join('')}
+        ${CHAPTER_COLORS.map(col => `<label><input type="radio" name="ch-coul" value="${col}" ${(c?.couleur || defaultColor) === col ? 'checked' : ''}><span style="background:${col}"></span></label>`).join('')}
       </div></div>
       <div class="boutons" style="flex:0 0 auto;min-width:0;margin-top:0;align-self:flex-end">
         <button class="action" type="submit">${c ? 'Enregistrer' : '+ Ajouter'}</button>
@@ -404,31 +405,31 @@ function renderChapitres() {
       </div>
     </form>
     <p class="msg-erreur" id="ch-msg"></p>`;
-  el.querySelectorAll('.chip-chapitre').forEach(b => b.addEventListener('click', () => editerChapitre(b.dataset.id)));
+  el.querySelectorAll('.chip-chapitre').forEach(b => b.addEventListener('click', () => editChapter(b.dataset.id)));
   el.querySelector('#form-chapitre').addEventListener('submit', async (e) => {
     e.preventDefault();
     const msg = el.querySelector('#ch-msg');
-    const nom = el.querySelector('#ch-nom').value.trim();
-    const debut = lireDateSouple(el.querySelector('#ch-debut').value, false);
-    const finSaisie = el.querySelector('#ch-fin').value.trim();
-    const fin = finSaisie ? lireDateSouple(finSaisie, true) : '';
-    if (!nom) { msg.textContent = 'Donnez un nom au chapitre.'; return; }
-    if (!debut || (finSaisie && !fin)) { msg.textContent = 'Dates attendues : une année (2008), un mois (2008-09) ou une date (2008-09-01).'; return; }
-    if (fin && fin < debut) { msg.textContent = 'La fin est avant le début.'; return; }
-    const data = { nom, debut, fin, couleur: el.querySelector('[name="ch-coul"]:checked')?.value || coulDefaut };
+    const name = el.querySelector('#ch-nom').value.trim();
+    const start = parseFlexibleDate(el.querySelector('#ch-debut').value, false);
+    const endInput = el.querySelector('#ch-fin').value.trim();
+    const end = endInput ? parseFlexibleDate(endInput, true) : '';
+    if (!name) { msg.textContent = 'Donnez un nom au chapitre.'; return; }
+    if (!start || (endInput && !end)) { msg.textContent = 'Dates attendues : une année (2008), un mois (2008-09) ou une date (2008-09-01).'; return; }
+    if (end && end < start) { msg.textContent = 'La fin est avant le début.'; return; }
+    const data = { nom: name, debut: start, fin: end, couleur: el.querySelector('[name="ch-coul"]:checked')?.value || defaultColor };
     if (c) await api('PUT', '/api/chapitres/' + c.id, data); else await api('POST', '/api/chapitres', data);
     await reload();
-    chapitreEdite = null;
-    renderChapitres(); state.frise.redessiner?.();
-    toast(c ? 'Chapitre modifié' : `Chapitre « ${nom} » ajouté`);
+    editedChapterId = null;
+    renderChapters(); state.timeline.redraw?.();
+    toast(c ? 'Chapitre modifié' : `Chapitre « ${name} » ajouté`);
   });
-  el.querySelector('#ch-annuler')?.addEventListener('click', () => { chapitreEdite = null; renderChapitres(); });
+  el.querySelector('#ch-annuler')?.addEventListener('click', () => { editedChapterId = null; renderChapters(); });
   el.querySelector('#ch-suppr')?.addEventListener('click', async () => {
     if (!confirm(`Supprimer le chapitre « ${c.nom} » ? Les événements ne sont pas touchés.`)) return;
     await api('DELETE', '/api/chapitres/' + c.id);
     await reload();
-    chapitreEdite = null;
-    renderChapitres(); state.frise.redessiner?.();
-    toast('Chapitre supprimé', { label: 'Annuler', fn: async () => { await api('POST', '/api/chapitres', c); await reload(); renderChapitres(); state.frise.redessiner?.(); } });
+    editedChapterId = null;
+    renderChapters(); state.timeline.redraw?.();
+    toast('Chapitre supprimé', { label: 'Annuler', fn: async () => { await api('POST', '/api/chapitres', c); await reload(); renderChapters(); state.timeline.redraw?.(); } });
   });
 }
