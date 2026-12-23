@@ -89,12 +89,13 @@ async function updateAiDetails() {
   if (r.mode === 'off') { el.innerHTML = ''; return; }
   const status = await api('GET', '/api/ia/etat').catch(() => null);
   if (!status || !document.contains(el)) return;
+  // Response keys (disponible, modeles, cleConfiguree) are an API contract.
   if (r.mode === 'local') {
-    el.innerHTML = status.local.available
-      ? (status.local.models.length
+    el.innerHTML = status.local.disponible
+      ? (status.local.modeles.length
         ? `<p class="ok">✓ Ollama est lancé.</p>
            <label for="ia-modele-local">Modèle utilisé</label>
-           <select id="ia-modele-local" style="max-width:360px">${status.local.models.map(m => `<option ${m === r.modeleLocal ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+           <select id="ia-modele-local" style="max-width:360px">${status.local.modeles.map(m => `<option ${m === r.modeleLocal ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
            <p class="aide">Un modèle de 7 à 14 milliards de paramètres donne de bons résultats en français.</p>`
         : `<p class="msg-erreur">Ollama est lancé mais aucun modèle n’est installé.</p>
            <p class="aide">Dans un terminal, installez un modèle, par exemple : <code>ollama pull mistral-small</code> (≈ 14 Go) ou <code>ollama pull qwen3:8b</code> (≈ 5 Go), puis revenez ici.</p>`)
@@ -114,18 +115,19 @@ async function updateAiDetails() {
     const local = state.context.local;
     el.innerHTML = `
       <div class="alerte">⚠️ Avec ce mode, le titre, la description et la pensée de l’événement sont envoyés à l’API Claude d’Anthropic quand vous cliquez sur le bouton IA, et uniquement à ce moment-là. Le reste du journal ne quitte pas ce PC.</div>
-      <p class="${status.cloud.keyConfigured ? 'ok' : 'msg-erreur'}">${status.cloud.keyConfigured ? '✓ Clé API configurée.' : 'Aucune clé API configurée.'}</p>
+      <p class="${status.cloud.cleConfiguree ? 'ok' : 'msg-erreur'}">${status.cloud.cleConfiguree ? '✓ Clé API configurée.' : 'Aucune clé API configurée.'}</p>
       ${local ? `<label for="ia-cle">Clé API Claude</label>
-      <div class="ligne-emo"><input type="password" id="ia-cle" placeholder="${status.cloud.keyConfigured ? '•••••••• (déjà enregistrée)' : 'sk-ant-…'}" autocomplete="off" style="max-width:420px">
+      <div class="ligne-emo"><input type="password" id="ia-cle" placeholder="${status.cloud.cleConfiguree ? '•••••••• (déjà enregistrée)' : 'sk-ant-…'}" autocomplete="off" style="max-width:420px">
         <button class="action petit" id="ia-cle-ok">Enregistrer</button>
-        ${status.cloud.keyConfigured ? '<button class="action danger petit" id="ia-cle-suppr">Supprimer</button>' : ''}</div>
+        ${status.cloud.cleConfiguree ? '<button class="action danger petit" id="ia-cle-suppr">Supprimer</button>' : ''}</div>
       <p class="aide">Créez une clé sur <b>console.anthropic.com</b> → API Keys. Elle est stockée sur ce PC dans <code>data/prive/</code>, jamais dans les exports. Coût : une fraction de centime par fiche.</p>` : ''}
       <label for="ia-modele-cloud">Modèle</label>
       <input type="text" id="ia-modele-cloud" value="${esc(r.modeleCloud || 'claude-opus-5-5')}" style="max-width:260px" ${local ? '' : 'disabled'}>`;
     el.querySelector('#ia-cle-ok')?.addEventListener('click', async () => {
       const key = el.querySelector('#ia-cle').value.trim();
       if (!key) return;
-      await api('PUT', '/api/ia/cle', { key });
+      // Request key « cle » is an API contract.
+      await api('PUT', '/api/ia/cle', { cle: key });
       toast('Clé API enregistrée'); updateAiDetails();
     });
     el.querySelector('#ia-cle-suppr')?.addEventListener('click', async () => {
@@ -143,12 +145,13 @@ async function updateBackups() {
   if (!el) return;
   const list = await api('GET', '/api/sauvegardes').catch(() => []);
   const local = state.context.local;
+  // Response keys (nom, taille, date) are an API contract.
   el.innerHTML = `
     ${local ? '<div class="boutons" style="margin-top:0"><button class="action secondaire petit" id="sauv-maintenant">Faire une copie maintenant</button></div>' : ''}
     ${list.length ? `<table class="matrice table-sauv"><tr><th>Copie</th><th>Taille</th>${local ? '<th></th>' : ''}</tr>
-      ${list.map(s => `<tr><td>${esc(s.name.replace(/^journal-|\.json$/g, ''))} <span class="muted">${new Date(s.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span></td>
-        <td>${(s.size / 1024).toFixed(0)} Ko</td>
-        ${local ? `<td><button class="action secondaire petit" data-restaurer="${esc(s.name)}">Restaurer</button></td>` : ''}</tr>`).join('')}</table>`
+      ${list.map(s => `<tr><td>${esc(s.nom.replace(/^journal-|\.json$/g, ''))} <span class="muted">${new Date(s.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</span></td>
+        <td>${(s.taille / 1024).toFixed(0)} Ko</td>
+        ${local ? `<td><button class="action secondaire petit" data-restaurer="${esc(s.nom)}">Restaurer</button></td>` : ''}</tr>`).join('')}</table>`
       : '<p class="muted">Aucune copie pour l’instant.</p>'}`;
   el.querySelector('#sauv-maintenant')?.addEventListener('click', async () => {
     await api('POST', '/api/sauvegardes'); toast('Copie faite'); updateBackups();
@@ -166,15 +169,16 @@ async function updatePhone() {
   const el = document.getElementById('tel-corps');
   if (!el) return;
   clearInterval(codeTimer);
-  const a = await api('GET', '/api/acces').catch((e) => ({ error: e.message }));
+  // Response keys (reseau, actif, erreur, adresses, appareils, expire) are an API contract.
+  const a = await api('GET', '/api/acces').catch((e) => ({ erreur: e.message }));
   if (!document.contains(el)) return;
   const url = (ip) => `http://${ip}:${a.port}`;
-  const wifi = (a.addresses || []).filter(x => x.type === 'local');
-  const ts = (a.addresses || []).filter(x => x.type === 'tailscale');
+  const wifi = (a.adresses || []).filter(x => x.type === 'local');
+  const ts = (a.adresses || []).filter(x => x.type === 'tailscale');
   el.innerHTML = `
-    <label class="interrupteur"><input type="checkbox" id="tel-actif" ${a.network ? 'checked' : ''}><span></span> Autoriser l’accès depuis mes appareils appairés</label>
-    ${a.error ? `<p class="msg-erreur">Erreur : ${esc(a.error)}</p>` : ''}
-    ${a.network ? `
+    <label class="interrupteur"><input type="checkbox" id="tel-actif" ${a.reseau ? 'checked' : ''}><span></span> Autoriser l’accès depuis mes appareils appairés</label>
+    ${a.erreur ? `<p class="msg-erreur">Erreur : ${esc(a.erreur)}</p>` : ''}
+    ${a.reseau ? `
       <div class="etapes-tel">
         <div class="etape"><span class="num">1</span><div>
           <b>Ouvrez cette adresse sur le téléphone</b>
@@ -192,8 +196,8 @@ async function updatePhone() {
         </div></div>
       </div>
       <p class="aide">Windows peut demander d’autoriser Node.js sur le réseau : acceptez pour les réseaux <b>privés</b> uniquement. Le PC doit rester allumé avec l’application lancée.</p>
-      <h3>Appareils appairés <span class="muted">(${a.devices.length})</span></h3>
-      ${a.devices.length ? `<div>${a.devices.map(x => `<div class="ligne-nouveau"><span>📱 ${esc(x.name)} <span class="muted">· ajouté le ${new Date(x.created).toLocaleDateString('fr-FR')} · vu ${new Date(x.lastSeen).toLocaleDateString('fr-FR')}</span></span>
+      <h3>Appareils appairés <span class="muted">(${a.appareils.length})</span></h3>
+      ${a.appareils.length ? `<div>${a.appareils.map(x => `<div class="ligne-nouveau"><span>📱 ${esc(x.nom)} <span class="muted">· ajouté le ${new Date(x.cree).toLocaleDateString('fr-FR')} · vu ${new Date(x.vu).toLocaleDateString('fr-FR')}</span></span>
         <button class="action danger petit" data-revoquer="${x.id}">Retirer</button></div>`).join('')}</div>`
         : '<p class="muted">Aucun appareil pour l’instant.</p>'}` : `<p class="muted">Désactivé : rien n’est accessible depuis le réseau.</p>`}`;
 
@@ -206,7 +210,7 @@ async function updatePhone() {
     const zone = el.querySelector('#tel-code');
     if (!zone) return;
     const update = () => {
-      const remaining = Math.max(0, Math.round((c.expires - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.round((c.expire - Date.now()) / 1000));
       if (!remaining) { clearInterval(codeTimer); updatePhone(); return; }
       zone.innerHTML = `<div class="code-appairage">${c.code.slice(0, 3)} ${c.code.slice(3)}</div>
         <p class="muted">Valable ${Math.floor(remaining / 60)} min ${String(remaining % 60).padStart(2, '0')} s, une seule fois. <button type="button" class="lien" id="tel-fini">J’ai terminé</button></p>`;

@@ -618,7 +618,8 @@ function initEventForm(host, ev, prefilled) {
     iaMsg.textContent = state.journal.reglages.ia.mode === 'cloud'
       ? 'Le texte est envoyé à l’API Claude (Anthropic)…' : 'Analyse locale avec Ollama, cela peut prendre une minute…';
     try {
-      const { result: r, source, model } = await api('POST', '/api/ia/completer', { text });
+      // Request key « texte » and response keys « modele »/« resultat » are an API contract.
+      const { resultat: r, source, modele: model } = await api('POST', '/api/ia/completer', { texte: text });
       const additions = [];
       // date: only if still « je ne sais pas »
       const selDebut = form.querySelector('[name="debut-precision"]');
@@ -1293,8 +1294,7 @@ function sessionText(evs) {
 }
 
 // ---------- startup ----------
-// Name kept: called from the inline script in index.html (out of scope for rename).
-async function demarrer() {
+async function start() {
   // phone: passphrase requested before any reading (encrypted local copy)
   if (typeof offline !== 'undefined' && offline.active) await olUnlock();
   try {

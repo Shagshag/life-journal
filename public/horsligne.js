@@ -84,7 +84,7 @@ async function olEncrypt(obj, key = offline.key) {
 }
 async function olDecrypt(text, key = offline.key) {
   const [v, iv, ct] = text.split(':');
-  if (v !== 'v1') throw new Error('unknown format');
+  if (v !== 'v1') throw new Error('format inconnu');
   const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) }, key, fromB64(ct));
   return JSON.parse(new TextDecoder().decode(plaintext));
 }
@@ -134,22 +134,23 @@ function olNewId(coll) {
 
 // ---------- network ----------
 // Opens a session with the PC using the token derived from the passphrase.
-// Returns an internal status: 'ok' | 'locked' | 'offline' | 'refused'.
+// Returns a status code: 'ok', 'verrouille', 'horsligne' or 'refus'
+// (protocol strings, byte-identical to the original: do not translate).
 async function olOpenSession() {
-  if (!offline.token) return 'locked';
+  if (!offline.token) return 'verrouille';
   let r;
   try {
     r = await fetch('/api/acces/deverrouiller', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: offline.token }), signal: AbortSignal.timeout(6000) });
-  } catch { return 'offline'; }
-  if ([502, 503, 504].includes(r.status)) return 'offline';
-  if (r.status === 401) { await olForget(); location.reload(); return 'refused'; }
+      body: JSON.stringify({ jeton: offline.token }), signal: AbortSignal.timeout(6000) });
+  } catch { return 'horsligne'; }
+  if ([502, 503, 504].includes(r.status)) return 'horsligne';
+  if (r.status === 401) { await olForget(); location.reload(); return 'refus'; }
   if (r.ok) { if (offline.refusal) { offline.refusal = ''; olUpdateIndicator(); } return 'ok'; }
   const err = (await r.json().catch(() => ({}))).error || r.statusText;
   offline.refusal = r.status === 403
     ? 'Le PC connaît une autre phrase pour ce téléphone : retirez-le dans Réglages sur le PC puis reliez-le à nouveau.'
     : 'Le PC refuse la phrase : ' + err;
-  return 'refused';
+  return 'refus';
 }
 function olCloseSession() {
   try { navigator.sendBeacon('/api/acces/verrouiller'); } catch { /* nothing */ }
@@ -161,13 +162,13 @@ async function olFetch(method, path, body, headers = {}, alreadyRetried = false)
   let r;
   try { r = await fetch(path, opt); } catch (e) { throw new OfflineError(e.message); }
   // PC on but application stopped: Tailscale answers 502
-  if ([502, 503, 504].includes(r.status)) throw new OfflineError('server unavailable');
+  if ([502, 503, 504].includes(r.status)) throw new OfflineError('serveur indisponible');
   if (r.status === 401) { await olForget(); location.reload(); throw new Error('appareil non autorisé'); }
   if (r.status === 423 && !alreadyRetried) {
     // no (or expired) session: open one with the token, then retry
     const s = await olOpenSession();
     if (s === 'ok') return olFetch(method, path, body, headers, true);
-    if (s === 'locked') throw new Error('journal verrouillé');
+    if (s === 'verrouille') throw new Error('journal verrouillé');
     throw new OfflineError(s);
   }
   return r;
@@ -535,7 +536,7 @@ async function olResolve(key, choice) {
 }
 
 // ---------- locking ----------
-// Called by demarrer() before any reading: resolves once the key is obtained.
+// Called by start() before any reading: resolves once the key is obtained.
 function olUnlock() {
   // a session left open (reload, other tab) must not exempt from the
   // passphrase: we close it first

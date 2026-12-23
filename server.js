@@ -100,13 +100,14 @@ function dailyBackup(force) {
   fs.copyFileSync(JOURNAL_FILE, target);
   // keep the MAX_BACKUPS most recent ones
   const files = listBackups();
-  for (const f of files.slice(MAX_BACKUPS)) fs.unlinkSync(path.join(BACKUP_DIR, f.name));
+  for (const f of files.slice(MAX_BACKUPS)) fs.unlinkSync(path.join(BACKUP_DIR, f.nom));
   return name;
 }
+// Response keys (nom, taille, date) are an API contract: do not rename.
 function listBackups() {
   return fs.readdirSync(BACKUP_DIR)
     .filter((f) => /^journal-.*\.json$/.test(f))
-    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { name: f, size: st.size, date: st.mtime.toISOString() }; })
+    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { nom: f, taille: st.size, date: st.mtime.toISOString() }; })
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -275,10 +276,10 @@ async function handlePassphrase(req, res, url, device) {
     res.setHeader('Set-Cookie', 'me_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return sendJson(res, 200, { ok: true });
   }
-  // /api/acces/deverrouiller { token }
+  // /api/acces/deverrouiller { jeton } — request key « jeton » is an API contract
   const failure = passphraseFailures.get(device.id);
   if (failure && failure.until > Date.now()) return sendJson(res, 429, { error: 'trop d’essais : réessayez dans 15 minutes' });
-  const token = String((await readJson(req)).token || '');
+  const token = String((await readJson(req)).jeton || '');
   if (token.length < 32) return sendJson(res, 400, { error: 'jeton invalide' });
   const privateData = loadPrivate();
   const a = privateData.appareils.find((x) => x.id === device.id);
@@ -544,21 +545,23 @@ async function handleApi(req, res, url, local) {
   // ----- AI -----
   if (p === '/api/ia/etat' && method === 'GET') {
     const ollama = await ollamaStatus();
+    // Response keys (disponible, modeles, cleConfiguree) are an API contract.
     return sendJson(res, 200, {
       mode: journal.reglages.ia.mode,
-      local: ollama,
-      cloud: { keyConfigured: !!(loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY) },
+      local: { disponible: ollama.available, modeles: ollama.models },
+      cloud: { cleConfiguree: !!(loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY) },
     });
   }
   if (p === '/api/ia/cle' && (method === 'PUT' || method === 'DELETE')) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
     const privateData = loadPrivate();
-    privateData.cleApi = method === 'PUT' ? String((await readJson(req)).key || '').trim() : '';
+    privateData.cleApi = method === 'PUT' ? String((await readJson(req)).cle || '').trim() : '';
     savePrivate(privateData);
     return sendJson(res, 200, { ok: true });
   }
   if (p === '/api/ia/completer' && method === 'POST') {
-    const { text } = await readJson(req);
+    // Request key « texte » and response keys « modele »/« resultat » are an API contract.
+    const { texte: text } = await readJson(req);
     if (!text || !text.trim()) return sendJson(res, 400, { error: 'Écrivez d’abord un titre ou une description.' });
     const ia = journal.reglages.ia;
     const { system, user } = buildAiPrompt(journal, text.slice(0, 20000));
@@ -566,13 +569,13 @@ async function handleApi(req, res, url, local) {
       let model = ia.modeleLocal;
       if (!model) model = (await ollamaStatus()).models[0];
       if (!model) return sendJson(res, 400, { error: 'Ollama n’est pas lancé ou aucun modèle n’est installé (voir Réglages).' });
-      return sendJson(res, 200, { source: 'local', model, result: await aiLocal(model, system, user) });
+      return sendJson(res, 200, { source: 'local', modele: model, resultat: await aiLocal(model, system, user) });
     }
     if (ia.mode === 'cloud') {
       const key = loadPrivate().cleApi || process.env.ANTHROPIC_API_KEY;
       if (!key) return sendJson(res, 400, { error: 'Aucune clé API Claude configurée (voir Réglages).' });
       const model = ia.modeleCloud || 'claude-opus-5-5';
-      return sendJson(res, 200, { source: 'cloud', model, result: await aiCloud(key, model, system, user) });
+      return sendJson(res, 200, { source: 'cloud', modele: model, resultat: await aiCloud(key, model, system, user) });
     }
     return sendJson(res, 400, { error: 'IA désactivée (voir Réglages).' });
   }
@@ -581,7 +584,7 @@ async function handleApi(req, res, url, local) {
   if (p === '/api/sauvegardes' && method === 'GET') return sendJson(res, 200, listBackups());
   if (p === '/api/sauvegardes' && method === 'POST') {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
-    return sendJson(res, 201, { name: dailyBackup(true) });
+    return sendJson(res, 201, { nom: dailyBackup(true) });
   }
   m = p.match(/^\/api\/sauvegardes\/(journal-[\w-]+\.json)\/restaurer$/);
   if (m && method === 'POST') {
@@ -591,7 +594,7 @@ async function handleApi(req, res, url, local) {
     JSON.parse(fs.readFileSync(src, 'utf8')); // check that it is readable
     const previousBackup = dailyBackup(true); // the current state is kept
     fs.copyFileSync(src, JOURNAL_FILE);
-    return sendJson(res, 200, { ok: true, previousBackup });
+    return sendJson(res, 200, { ok: true, avant: previousBackup });
   }
 
   // ----- phone access (from the PC only) -----
@@ -599,19 +602,20 @@ async function handleApi(req, res, url, local) {
     if (!local) return sendJson(res, 403, { error: 'à faire depuis le PC' });
     const privateData = loadPrivate();
     if (p === '/api/acces' && method === 'GET') {
+      // Response keys (reseau, actif, erreur, adresses, appareils, expire) are an API contract.
       return sendJson(res, 200, {
-        network: journal.reglages.acces.reseau,
-        active: !!networkServer,
-        error: networkError,
+        reseau: journal.reglages.acces.reseau,
+        actif: !!networkServer,
+        erreur: networkError,
         port: NETWORK_PORT,
-        addresses: networkAddresses(),
-        devices: privateData.appareils.map(({ id, nom, cree, vu, phrase }) => ({ id, name: nom, created: cree, lastSeen: vu, hasPassphrase: !!phrase })),
-        code: pairingCode && Date.now() < pairingCode.expiresAt ? { code: pairingCode.code, expires: pairingCode.expiresAt } : null,
+        adresses: networkAddresses(),
+        appareils: privateData.appareils.map(({ id, nom, cree, vu, phrase }) => ({ id, nom, cree, vu, phrase: !!phrase })),
+        code: pairingCode && Date.now() < pairingCode.expiresAt ? { code: pairingCode.code, expire: pairingCode.expiresAt } : null,
       });
     }
     if (p === '/api/acces/code' && method === 'POST') {
       const c = generatePairingCode();
-      return sendJson(res, 201, { code: c.code, expires: c.expiresAt });
+      return sendJson(res, 201, { code: c.code, expire: c.expiresAt });
     }
     m = p.match(/^\/api\/acces\/appareils(?:\/([\w-]+))?$/);
     if (m && method === 'DELETE') {

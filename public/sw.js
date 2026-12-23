@@ -51,7 +51,7 @@ function isAppResponse(url, r) {
 }
 
 function withTimeout(promise, ms) {
-  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('délai')), ms))]);
 }
 
 self.addEventListener('fetch', (e) => {
@@ -70,7 +70,7 @@ self.addEventListener('fetch', (e) => {
     try {
       const r = await withTimeout(fetch(req), NETWORK_TIMEOUT);
       // PC on but application stopped: Tailscale answers 502
-      if (r.status >= 500) throw new Error('server unavailable');
+      if (r.status >= 500) throw new Error('serveur indisponible');
       return r; // the copy is only refreshed by fillCache(), recognized device
 
     } catch (err) {
