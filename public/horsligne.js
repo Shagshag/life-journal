@@ -20,13 +20,15 @@ const offline = {
   active: !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname) || localStorage.getItem('me.hl.forcer') === '1',
   online: true,
   sending: null,              // send in progress (only one queue at a time)
-  results: new Map(),         // server response per sent operation
+  results: new Map(),         // server responses registered by active callers only
   cacheRequested: false,
   key: null,                  // AES key (non-exportable), in memory only
   token: null,                // proof of the passphrase for the PC, in memory only
   refusal: '',                // message if the PC refuses the passphrase
   mem: null,                  // decrypted data; null = locked
   writeChain: Promise.resolve(),
+  mutationChain: Promise.resolve(),
+  generation: 0,
   backgroundedAt: 0,          // moment when the app went to the background
 };
 const CRYPTO_KEYS = { salt: 'me.hl.sel', verifier: 'me.hl.verif' };
@@ -41,6 +43,9 @@ const WORKFLOW_PATHS = new Set(['/api/agenda/reorder', '/api/session-reports']);
 const TYPE_LABELS = { events: translate('Événement'), persons: translate('Personne'), seances: translate('Séance'), chapitres: translate('Chapitre'), humeurs: translate('Humeur') };
 
 class OfflineError extends Error {}
+class RequestTimeoutError extends OfflineError {}
+class AccessRefusedError extends Error {}
+class StorageError extends Error {}
 
 // ---------- encrypted storage ----------
 // Data is read in memory (decrypted at unlock) and each write is
@@ -49,15 +54,41 @@ function olRead(k, def) {
   const v = offline.mem?.[k];
   return v === undefined ? def : structuredClone(v);
 }
+function olRestoreMemory(k, v) {
+  if (!offline.mem) return;
+  if (v === undefined) delete offline.mem[k];
+  else offline.mem[k] = structuredClone(v);
+}
+// Never nest this lock: use an Unlocked helper inside an existing transaction.
+function olSerializeMutation(operation) {
+  const run = async () => {
+    const value = await operation();
+    offline.generation += 1;
+    return value;
+  };
+  const result = offline.mutationChain.then(run, run);
+  offline.mutationChain = result.catch(() => {});
+  return result;
+}
+
 function olWrite(k, v) {
-  if (!offline.mem) return Promise.resolve();
-  offline.mem[k] = structuredClone(v);
+  if (!offline.mem) {
+    return Promise.reject(new StorageError(translate('Le stockage sécurisé du téléphone est indisponible.')));
+  }
+  const snapshot = structuredClone(v);
+  offline.mem[k] = snapshot;
   const key = offline.key;
-  offline.writeChain = offline.writeChain.then(async () => {
-    if (!key || offline.key !== key || !offline.mem || offline.mem[k] === undefined) return;
-    localStorage.setItem(k, await olEncrypt(offline.mem[k], key));
-  }).catch((e) => console.error('chiffrement', e));
-  return offline.writeChain;
+  const write = offline.writeChain.then(async () => {
+    if (!key || offline.key !== key || !offline.mem) {
+      throw new StorageError(translate('Le stockage sécurisé du téléphone est indisponible.'));
+    }
+    // Persist this call's snapshot, not a later mutable memory state.
+    localStorage.setItem(k, await olEncrypt(snapshot, key));
+  });
+  // Later writes still run after a failure; callers can await the original
+  // promise to receive the error instead of it being swallowed.
+  offline.writeChain = write.catch(() => {});
+  return write;
 }
 
 function b64(buf) {
@@ -98,10 +129,14 @@ async function olLoadMemory() {
     if (raw.startsWith('v1:')) {
       try { offline.mem[k] = await olDecrypt(raw); } catch { localStorage.removeItem(k); }
     } else {
-      try { olWrite(k, JSON.parse(raw)); } catch { localStorage.removeItem(k); }
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { localStorage.removeItem(k); continue; }
+      await olWrite(k, parsed);
     }
   }
   await offline.writeChain;
+  const stored = offline.mem[STORAGE_KEYS.journal];
+  if (stored && olQueue().length) await olWrite(STORAGE_KEYS.journal, olReconcileJournal(stored));
 }
 
 async function olCreatePassphrase(passphrase) {
@@ -153,19 +188,32 @@ function olCloseSession() {
   try { navigator.sendBeacon('/api/acces/verrouiller'); } catch { /* nothing */ }
 }
 
+function olTimeout(method, path) {
+  if (path === '/api/ia/completer') return 190000; // local AI can take 180 s
+  if (path === '/api/sauvegardes') return 30000;
+  if (path.startsWith('/api/sauvegardes/')) return 60000;
+  return method === 'GET' ? 6000 : 15000;
+}
+
 async function olFetch(method, path, body, headers = {}, alreadyRetried = false) {
-  const opt = { method, headers: { ...headers }, signal: AbortSignal.timeout(method === 'GET' ? 6000 : 8000) };
+  const opt = { method, headers: { ...headers }, signal: AbortSignal.timeout(olTimeout(method, path)) };
   if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let r;
-  try { r = await fetch(path, opt); } catch (e) { throw new OfflineError(e.message); }
-  // PC on but application stopped: Tailscale answers 502
-  if ([502, 503, 504].includes(r.status)) throw new OfflineError('serveur indisponible');
+  try { r = await fetch(path, opt); }
+  catch (error) {
+    if (error?.name === 'TimeoutError') throw new RequestTimeoutError('timeout');
+    throw new OfflineError(error.message);
+  }
+  // PC on but application stopped: Tailscale answers 502/503; 504 is a timeout.
+  if (r.status === 504) throw new RequestTimeoutError('timeout');
+  if ([502, 503].includes(r.status)) throw new OfflineError('serveur indisponible');
   if (r.status === 401) { await olForget(); location.reload(); throw new Error(translate('appareil non autorisé')); }
   if (r.status === 423 && !alreadyRetried) {
     // no (or expired) session: open one with the token, then retry
     const s = await olOpenSession();
     if (s === 'ok') return olFetch(method, path, body, headers, true);
     if (s === 'verrouille') throw new Error(translate('journal verrouillé'));
+    if (s === 'refus') throw new AccessRefusedError(offline.refusal || translate('appareil non autorisé'));
     throw new OfflineError(s);
   }
   return r;
@@ -194,10 +242,14 @@ async function apiOffline(method, path, body) {
       olMarkOnline(true);
       if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
       const data = await r.json();
-      if (path === '/api/contexte') olWrite(STORAGE_KEYS.contexte, data);
+      if (path === '/api/contexte') await olWrite(STORAGE_KEYS.contexte, data);
       if (method !== 'GET') flashSaved();
       return data;
     } catch (e) {
+      if (e instanceof RequestTimeoutError) {
+        olMarkOnline(false);
+        throw new Error(translate('Le PC a mis trop de temps à répondre.'));
+      }
       if (!(e instanceof OfflineError)) throw e;
       olMarkOnline(false);
       if (path === '/api/contexte') return olRead(STORAGE_KEYS.contexte, { local: false });
@@ -208,24 +260,48 @@ async function apiOffline(method, path, body) {
   // Journal modification: applied to the local copy, then sent.
   // NOTE: queued ops are persisted in localStorage (me.hl.file); their keys
   // (n, method, path, body, base) are a compatibility boundary.
-  const [, coll, id] = path.match(COLLECTION_RE) || [];
-  if (method === 'POST' && path === '/api/session-reports' && body && !body.id) body = { ...body, id: olNewId('seances') };
-  if (method === 'POST' && coll && !id && body && !body.id) body = { ...body, id: olNewId(coll) };
-  const j = olRead(STORAGE_KEYS.journal, null) || structuredClone(state.journal);
-  const op = { n: Date.now() + '-' + Math.random().toString(36).slice(2, 8), method, path, body };
-  if (coll && id && coll !== 'humeurs') {
-    // version seen by the phone: used by the server to detect a change made on the PC
-    op.base = (j[coll] || []).find(x => x.id === id)?.modifieLe || '-';
-  }
-  const localResult = olApply(j, op);   // throws if the element does not exist
-  olWrite(STORAGE_KEYS.journal, j);
-  const queue = olQueue(); queue.push(op); olWrite(STORAGE_KEYS.file, queue);
+  let op;
+  let localResult;
+  await olSerializeMutation(async () => {
+    const [, coll, id] = path.match(COLLECTION_RE) || [];
+    if (method === 'POST' && path === '/api/session-reports' && body && !body.id) body = { ...body, id: olNewId('seances') };
+    if (method === 'POST' && coll && !id && body && !body.id) body = { ...body, id: olNewId(coll) };
+    const previousJournal = olRead(STORAGE_KEYS.journal, null);
+    const previousQueue = olQueue();
+    const j = previousJournal ? structuredClone(previousJournal) : structuredClone(state.journal);
+    op = { n: Date.now() + '-' + Math.random().toString(36).slice(2, 8), method, path, body };
+    if (coll && id && coll !== 'humeurs') {
+      // version seen by the phone: used by the server to detect a change made on the PC
+      op.base = (j[coll] || []).find(x => x.id === id)?.modifieLe || '-';
+    }
+    localResult = olApply(j, op);   // throws before any durable write
+    const queue = [...previousQueue, op];
+    let queueStored = false;
+    try {
+      // Write-ahead: a crash may leave the snapshot behind, never the queue.
+      await olWrite(STORAGE_KEYS.file, queue);
+      queueStored = true;
+      await olWrite(STORAGE_KEYS.journal, j);
+    } catch (error) {
+      olRestoreMemory(STORAGE_KEYS.journal, previousJournal);
+      if (!queueStored) olRestoreMemory(STORAGE_KEYS.file, previousQueue);
+      olUpdateIndicator();
+      if (queueStored) {
+        throw new Error(translate('La modification est gardée dans la file, mais la copie locale n’a pas pu être mise à jour : {{error}}', { error: error.message }));
+      }
+      throw new Error(translate('Une modification n’a pas pu être enregistrée : {{error}}', { error: error.message }));
+    }
 
-  await olSend();
-  if (offline.results.has(op.n)) {
-    const r = offline.results.get(op.n); offline.results.delete(op.n);
+    // Register interest only for this active caller; background results are not retained.
+    offline.results.set(op.n, null);
+  });
+  try { await olSend(); }
+  catch (error) { offline.results.delete(op.n); throw error; }
+  const result = offline.results.get(op.n);
+  offline.results.delete(op.n);
+  if (result !== null && result !== undefined) {
     flashSaved();
-    return r;
+    return result;
   }
   olUpdateIndicator();
   return localResult;
@@ -330,26 +406,53 @@ function olApply(j, op) {
   throw new Error('opération inconnue');
 }
 
+function olReconcileJournal(journal) {
+  const reconciled = structuredClone(journal);
+  // Queue-first persistence can leave a snapshot one operation behind after a
+  // crash. Reapply in order; CRUD and workflow application are idempotent.
+  for (const op of olQueue()) {
+    try { olApply(reconciled, op); }
+    catch { break; } // leave the operation queued for normal conflict handling
+  }
+  return reconciled;
+}
+
 // ---------- journal reading ----------
 async function olLoadJournal() {
   if (olQueue().length) await olSend();
   if (!olQueue().length) {
+    const generation = offline.generation;
     try {
       const r = await olFetch('GET', '/api/journal');
       if (!r.ok) throw new Error(translate((await r.json().catch(() => ({}))).error || r.statusText));
       const j = await r.json();
-      olWrite(STORAGE_KEYS.journal, j);
+      const latest = await olSerializeMutation(async () => {
+        if (offline.generation !== generation) return null;
+        const value = olQueue().length ? olReconcileJournal(j) : j;
+        const previousJournal = olRead(STORAGE_KEYS.journal, null);
+        try { await olWrite(STORAGE_KEYS.journal, value); }
+        catch (error) { olRestoreMemory(STORAGE_KEYS.journal, previousJournal); throw error; }
+        return value;
+      });
+      // A mutation completed during the request: never write its stale response.
+      if (latest === null) return olLoadJournal();
       olMarkOnline(true);
       olPrepareOffline();
-      return j;
+      return latest;
     } catch (e) {
       if (!(e instanceof OfflineError)) throw e;
       olMarkOnline(false);
     }
   }
-  const j = olRead(STORAGE_KEYS.journal, null);
-  if (!j) throw new Error(offline.refusal || translate('le PC ne répond pas et aucune copie du journal n’est encore sur ce téléphone'));
-  return j;
+  return olSerializeMutation(async () => {
+    const stored = olRead(STORAGE_KEYS.journal, null);
+    if (!stored) throw new Error(offline.refusal || translate('le PC ne répond pas et aucune copie du journal n’est encore sur ce téléphone'));
+    if (!olQueue().length) return stored;
+    const reconciled = olReconcileJournal(stored);
+    try { await olWrite(STORAGE_KEYS.journal, reconciled); }
+    catch (error) { olRestoreMemory(STORAGE_KEYS.journal, stored); throw error; }
+    return reconciled;
+  });
 }
 
 // ---------- queue sending ----------
@@ -371,6 +474,7 @@ function olSend() {
 
 async function olSendQueue() {
   let sent = 0;
+  if (offline.refusal) { olUpdateIndicator(); return 0; }
   // A combined change stays atomic while its conflict awaits a choice.
   if (olConflicts().some((conflict) => String(conflict.cle).startsWith('workflow/'))) { olUpdateIndicator(); return 0; }
   for (;;) {
@@ -380,26 +484,27 @@ async function olSendQueue() {
     const existingConflict = key && olConflicts().find(c => c.cle === key);
     if (existingConflict) {
       // the element already awaits your choice: this modification joins the phone's version
-      olAddConflict(op, existingConflict.actuel);
-      olDequeue(op);
+      await olAddConflict(op, existingConflict.actuel);
+      await olDequeue(op);
       continue;
     }
     let r;
     try {
       r = await olFetch(op.method, op.path, op.body, op.base !== undefined ? { 'X-Base-Modif': op.base } : {});
     } catch (e) {
+      if (e instanceof AccessRefusedError) { olUpdateIndicator(); break; }
       if (e instanceof OfflineError) { olMarkOnline(false); break; }
       throw e;
     }
     olMarkOnline(true);
     const data = await r.json().catch(() => ({}));
     if (r.ok || (r.status === 404 && op.method === 'DELETE')) {
-      olSucceeded(op, r.ok ? data : { ok: true });
+      await olSucceeded(op, r.ok ? data : { ok: true });
     } else if (r.status === 409 && op.method === 'PUT' && canonical(data.actuel) === canonical({ ...op.body, id: data.actuel?.id })) {
-      olSucceeded(op, data.actuel);   // replayed send: the modification had already gone through
+      await olSucceeded(op, data.actuel);   // replayed send: the modification had already gone through
     } else if (r.status === 409 || (r.status === 404 && (op.method === 'PUT' || WORKFLOW_PATHS.has(op.path)))) {
-      olAddConflict(op, r.status === 409 ? data.actuel : null);
-      olDequeue(op);
+      await olAddConflict(op, r.status === 409 ? data.actuel : null);
+      await olDequeue(op);
       if (WORKFLOW_PATHS.has(op.path)) break;
       continue;
     } else if (r.status >= 500) {
@@ -417,10 +522,14 @@ async function olSendQueue() {
         }
         throw fetchError;
       }
-      // A permanent rejection is not a resolvable revision conflict. Drop only
-      // this operation, restore the PC snapshot, and tell the caller it failed.
-      olDequeue(op);
-      await olWrite(STORAGE_KEYS.journal, current);
+      // Restore the snapshot before dropping the operation. If either write
+      // fails, the operation remains queued for a safe retry.
+      await olSerializeMutation(async () => {
+        const previousJournal = olRead(STORAGE_KEYS.journal, null);
+        try { await olWrite(STORAGE_KEYS.journal, current); }
+        catch (writeError) { olRestoreMemory(STORAGE_KEYS.journal, previousJournal); throw writeError; }
+        await olDequeueUnlocked(op);
+      });
       throw error;
     }
     sent++;
@@ -429,10 +538,20 @@ async function olSendQueue() {
   return sent;
 }
 
+async function olDequeueUnlocked(op) {
+  const previous = olQueue();
+  const queue = previous.filter((pending) => pending.n !== op.n);
+  try {
+    await olWrite(STORAGE_KEYS.file, queue);
+    return true;
+  } catch (error) {
+    olRestoreMemory(STORAGE_KEYS.file, previous);
+    throw error;
+  }
+}
+
 function olDequeue(op) {
-  const queue = olQueue().filter(o => o.n !== op.n);
-  olWrite(STORAGE_KEYS.file, queue);
-  return true;
+  return olSerializeMutation(() => olDequeueUnlocked(op));
 }
 
 function olOperationAffects(op, coll, id) {
@@ -465,10 +584,8 @@ function olMergeServerEntity(j, queue, coll, entity) {
   }
 }
 
-function olWorkflowSucceeded(op, result) {
-  const j = olRead(STORAGE_KEYS.journal, null);
-  if (!j || !result) return;
-  const queue = olQueue();
+function olWorkflowSucceeded(op, result, j, queue) {
+  if (!j || !result) return false;
   if (op.path === '/api/session-reports') olMergeServerEntity(j, queue, 'seances', result.session);
   for (const event of result.events || []) olMergeServerEntity(j, queue, 'events', event);
   if (op.path === '/api/session-reports') {
@@ -479,29 +596,46 @@ function olWorkflowSucceeded(op, result) {
       j.reglages.prochaineSeance = result.prochaineSeance || '';
     }
   }
-  olWrite(STORAGE_KEYS.journal, j);
-  olWrite(STORAGE_KEYS.file, queue);
+  return true;
 }
 
 function olSucceeded(op, result) {
-  offline.results.set(op.n, result);
-  olDequeue(op);
-  if (WORKFLOW_PATHS.has(op.path)) { olWorkflowSucceeded(op, result); return; }
-  // The local copy takes the server's version and later operations receive
-  // its revision. Missing entities are reinserted after a PC-snapshot restore.
-  const match = op.path.match(COLLECTION_RE);
-  const journal = olRead(STORAGE_KEYS.journal, null);
-  if (match && journal && result?.id && result.modifieLe) {
-    const queue = olQueue();
-    olMergeServerEntity(journal, queue, match[1], result);
-    olWrite(STORAGE_KEYS.journal, journal);
-    olWrite(STORAGE_KEYS.file, queue);
-  }
+  return olSerializeMutation(async () => {
+    const previousJournal = olRead(STORAGE_KEYS.journal, null);
+    const previousQueue = olQueue();
+    const queue = structuredClone(previousQueue.filter((pending) => pending.n !== op.n));
+    const journal = previousJournal ? structuredClone(previousJournal) : null;
+    let journalChanged = false;
+    if (WORKFLOW_PATHS.has(op.path)) journalChanged = olWorkflowSucceeded(op, result, journal, queue);
+    else {
+      // Missing entities are reinserted after a PC-snapshot restore.
+      const match = op.path.match(COLLECTION_RE);
+      if (match && journal && result?.id && result.modifieLe) {
+        olMergeServerEntity(journal, queue, match[1], result);
+        journalChanged = true;
+      }
+    }
+    let journalStored = false;
+    try {
+      if (journalChanged) {
+        await olWrite(STORAGE_KEYS.journal, journal);
+        journalStored = true;
+      }
+      await olWrite(STORAGE_KEYS.file, queue);
+    } catch (error) {
+      if (!journalStored) olRestoreMemory(STORAGE_KEYS.journal, previousJournal);
+      olRestoreMemory(STORAGE_KEYS.file, previousQueue);
+      throw error;
+    }
+    if (offline.results.has(op.n)) offline.results.set(op.n, result);
+  });
 }
 
 // ---------- background synchronization ----------
-async function olSync() {
+async function olSync(retryRefusal = false) {
   if (!offline.active || !offline.mem) return;
+  if (offline.refusal && !retryRefusal) return;
+  if (retryRefusal) offline.refusal = '';
   const wasOffline = !offline.online;
   let sent;
   try { sent = await olSend(); }
@@ -555,6 +689,7 @@ function olUpdateIndicator() {
     text = offline.refusal + (n ? ' ' + (n > 1
       ? translate('{{count}} modifications gardées sur ce téléphone.', { count: n })
       : translate('{{count}} modification gardée sur ce téléphone.', { count: n })) : '');
+    button = `<button type="button" data-hl="reessayer">${esc(translate('Réessayer'))}</button>`;
   } else if (c) {
     text = c > 1
       ? translate('{{count}} modifications à vérifier : l’élément a aussi changé sur le PC.', { count: c })
@@ -579,19 +714,23 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('#hl-etat [data-hl]');
   if (!b) return;
   if (b.dataset.hl === 'conflits') olShowConflicts();
-  if (b.dataset.hl === 'reessayer') olSync();
+  if (b.dataset.hl === 'reessayer') olSync(true);
 });
 
 // ---------- conflicts ----------
 // NOTE: conflict entries are persisted in localStorage (me.hl.conflits);
 // their keys (cle, op, actuel, quand) are a compatibility boundary.
 function olAddConflict(op, current) {
-  const key = opKey(op);
-  const list = olConflicts();
-  const i = list.findIndex(c => c.cle === key);
-  const c = { cle: key, op, actuel: current, quand: new Date().toISOString() };
-  if (i === -1) list.push(c); else list[i] = { ...list[i], op };
-  olWrite(STORAGE_KEYS.conflits, list);
+  return olSerializeMutation(async () => {
+    const key = opKey(op);
+    const previous = olConflicts();
+    const list = structuredClone(previous);
+    const i = list.findIndex((conflict) => conflict.cle === key);
+    const conflict = { cle: key, op, actuel: current, quand: new Date().toISOString() };
+    if (i === -1) list.push(conflict); else list[i] = { ...list[i], op: conflict.op };
+    try { await olWrite(STORAGE_KEYS.conflits, list); }
+    catch (error) { olRestoreMemory(STORAGE_KEYS.conflits, previous); throw error; }
+  });
 }
 
 function olLabel(o) {
@@ -682,49 +821,68 @@ function olRebaseWorkflow(op, current) {
 }
 
 async function olResolve(key, choice) {
-  const list = olConflicts();
-  const conflict = list.find((item) => item.cle === key);
-  if (!conflict) return;
-  const workflow = key.startsWith('workflow/');
+  let resolved = false;
   try {
-    if (workflow) {
-      const current = await olCurrentJournal();
-      if (choice === 'telephone') {
-        const op = olRebaseWorkflow(structuredClone(conflict.op), current);
-        op.n = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-        const queue = olQueue(); queue.unshift(op); olWrite(STORAGE_KEYS.file, queue);
+    resolved = await olSerializeMutation(async () => {
+      const list = olConflicts();
+      const conflict = list.find((item) => item.cle === key);
+      if (!conflict) return false;
+      const workflow = key.startsWith('workflow/');
+      const previousQueue = olQueue();
+      const previousJournal = olRead(STORAGE_KEYS.journal, null);
+      const write = async (storageKey, value, previous) => {
+        try { await olWrite(storageKey, value); }
+        catch (error) { olRestoreMemory(storageKey, previous); throw error; }
+      };
+      const removeResolution = async () => {
+        const queue = previousQueue.filter((op) => op.n !== conflict.op.n);
+        if (queue.length !== previousQueue.length) await write(STORAGE_KEYS.file, queue, previousQueue);
+      };
+      if (workflow) {
+        // This user-initiated read stays inside the short transaction so the
+        // resolution cannot be based on a snapshot superseded while awaiting it.
+        const current = await olCurrentJournal();
+        if (choice === 'telephone') {
+          const op = olRebaseWorkflow(structuredClone(conflict.op), current);
+          op.n = conflict.op.n; // stable across a retry after a partial storage failure
+          const queue = previousQueue.filter((pending) => pending.n !== op.n);
+          queue.unshift(op);
+          await write(STORAGE_KEYS.file, queue, previousQueue);
+        } else {
+          await removeResolution();
+          await write(STORAGE_KEYS.journal, structuredClone(current), previousJournal);
+        }
+      } else if (choice === 'telephone') {
+        const [coll, id] = key.split('/');
+        const base = conflict.actuel ? (conflict.actuel.modifieLe || '-') : undefined;
+        let op;
+        if (conflict.op.method === 'DELETE') op = conflict.actuel ? { method: 'DELETE', path: conflict.op.path, base } : null;
+        else if (conflict.actuel) op = { method: 'PUT', path: conflict.op.path, body: conflict.op.body, base };
+        else op = { method: 'POST', path: '/api/' + coll, body: { ...conflict.op.body, id } };
+        if (op) {
+          op.n = conflict.op.n;
+          const queue = previousQueue.filter((pending) => pending.n !== op.n);
+          queue.push(op);
+          await write(STORAGE_KEYS.file, queue, previousQueue);
+        }
       } else {
-        // Restore the PC snapshot. Later operations keep their original bases,
-        // so revision checks must conflict rather than overwrite newer PC fields.
-        olWrite(STORAGE_KEYS.journal, structuredClone(current));
+        await removeResolution();
+        const [coll, id] = key.split('/');
+        const journal = previousJournal ? structuredClone(previousJournal) : null;
+        if (journal) {
+          const items = journal[coll] || [];
+          const index = items.findIndex((item) => item.id === id);
+          if (conflict.actuel) {
+            if (index === -1) items.push(structuredClone(conflict.actuel));
+            else items[index] = structuredClone(conflict.actuel);
+          } else if (index !== -1) items.splice(index, 1);
+          journal[coll] = items;
+          await write(STORAGE_KEYS.journal, journal, previousJournal);
+        }
       }
-    } else if (choice === 'telephone') {
-      const [coll, id] = key.split('/');
-      const base = conflict.actuel ? (conflict.actuel.modifieLe || '-') : undefined;
-      let op;
-      if (conflict.op.method === 'DELETE') op = conflict.actuel ? { method: 'DELETE', path: conflict.op.path, base } : null;
-      else if (conflict.actuel) op = { method: 'PUT', path: conflict.op.path, body: conflict.op.body, base };
-      else op = { method: 'POST', path: '/api/' + coll, body: { ...conflict.op.body, id } };  // deleted on the PC: we recreate it
-      if (op) {
-        op.n = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-        const queue = olQueue(); queue.push(op); olWrite(STORAGE_KEYS.file, queue);
-      }
-    } else {
-      // Choosing the PC version also updates the encrypted local copy.
-      const [coll, id] = key.split('/');
-      const journal = olRead(STORAGE_KEYS.journal, null);
-      if (journal) {
-        const items = journal[coll] || [];
-        const index = items.findIndex((item) => item.id === id);
-        if (conflict.actuel) {
-          if (index === -1) items.push(structuredClone(conflict.actuel));
-          else items[index] = structuredClone(conflict.actuel);
-        } else if (index !== -1) items.splice(index, 1);
-        journal[coll] = items;
-        olWrite(STORAGE_KEYS.journal, journal);
-      }
-    }
-    olWrite(STORAGE_KEYS.conflits, list.filter((item) => item.cle !== key));
+      await write(STORAGE_KEYS.conflits, list.filter((item) => item.cle !== key), list);
+      return true;
+    });
   } catch (error) {
     if (error instanceof OfflineError) olMarkOnline(false);
     toast(translate('Erreur : {{error}}', { error: error.message }));
@@ -732,7 +890,9 @@ async function olResolve(key, choice) {
     olUpdateIndicator();
     return;
   }
-  await olSend().catch(() => 0);
+  if (!resolved) return;
+  try { await olSend(); }
+  catch (error) { toast(translate('Une modification n’a pas pu être enregistrée : {{error}}', { error: error.message })); }
   try { await reload(); if (drawerEl.hidden) refresh(); } catch { /* offline */ }
   olShowConflicts();
   olUpdateIndicator();
@@ -820,7 +980,7 @@ if (offline.active) {
   if ('serviceWorker' in navigator && isSecureContext) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
-  window.addEventListener('online', olSync);
+  window.addEventListener('online', () => olSync());
   document.addEventListener('visibilitychange', () => {
     // in background: the PC closes the session (the token stays in memory, to return without retyping)
     if (document.visibilityState === 'hidden') { offline.backgroundedAt = Date.now(); if (offline.token) olCloseSession(); return; }

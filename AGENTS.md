@@ -66,6 +66,9 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Use `POST /api/agenda/reorder` for agenda order changes and `POST /api/session-reports` for report creation; do not split them into independent CRUD requests. Keep a new report ID stable for the form’s lifetime so retries are idempotent; an already-applied agenda order is a successful no-op. Check `baseProchaineSeance` before changing the next-session date.
 - Offline combined workflows must remain one queue/conflict unit; later writes wait until a combined conflict is resolved. Only revision/missing-entity responses become conflicts; permanent rejections restore the PC snapshot and propagate an error.
 - Propagate storage and server errors; never display success before durable persistence or server acceptance.
+- On phones, persist the offline queue before the journal snapshot and merge server acknowledgements before dequeuing. Reapply pending operations after a crash, serialize local read-modify-write sections, and discard journal responses whose generation is stale.
+- Keep offline results only for active callers. Distinguish timeouts from network loss and stop automatic synchronization after passphrase refusal until a manual retry.
+- Stage and validate the complete service-worker interface before promotion, keep a restorable backup during promotion, and never cache pairing or closed pages as the app shell.
 
 ## Browser performance
 

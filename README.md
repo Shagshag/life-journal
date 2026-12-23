@@ -67,6 +67,12 @@ L’interface est disponible en **français** et en **anglais**. Elle suit `navi
 
 Le catalogue commun est dans `public/i18n.js` : les clés sont les textes sources français et les valeurs anglaises utilisent des paramètres `{{nom}}` pour les contenus dynamiques. Les pages d’appairage et d’accès désactivé chargent ce même catalogue. Les données saisies par l’utilisateur, les noms de personnes, les événements et les valeurs persistées ne sont jamais traduits. En particulier, les libellés de dates enregistrés restent en français quelle que soit la langue utilisée lors de la saisie ; les dates générées uniquement pour l’affichage suivent, elles, la langue de l’interface.
 
+### Hors ligne et cache de l’interface
+
+Sur téléphone, chaque modification est d’abord écrite dans la file chiffrée (`me.hl.file`), puis dans le journal local (`me.hl.journal`) ; au démarrage, les opérations en attente sont réappliquées si une interruption a laissé la copie en retard. Les sections lecture-modification-écriture sont sérialisées et une réponse de journal arrivant après une mutation plus récente est ignorée. Les erreurs de stockage et de serveur sont propagées, les résultats réseau ne sont conservés que pour l’appelant actif, et un refus de phrase secrète arrête les essais automatiques jusqu’à une nouvelle tentative manuelle. Les délais distincts couvrent notamment l’IA locale (190 s), les sauvegardes et les opérations courantes.
+
+Le service worker télécharge et valide toute l’interface dans un cache de staging avant promotion, avec une copie de secours restaurable en cas d’interruption. Les anciennes versions ne sont supprimées qu’après une promotion complète. Les pages d’appairage ou de fermeture ne sont jamais prises pour l’application, et les délais réseau interrompent réellement la requête avant d’utiliser le cache.
+
 ## Structure du projet
 
 ```text
@@ -88,7 +94,8 @@ test/
     ├── server-i18n.test.js        # serveur réel avec dossier temporaire
     ├── server-network.test.js     # appairage, phrase secrète et page fermée
     ├── server-persistence.test.js # concurrence, workflows atomiques, backups et fichiers
-    ├── workflow-client.test.js    # payloads et workflows hors ligne avec données synthétiques
+    ├── workflow-client.test.js    # workflows, durabilité et concurrence hors ligne
+    ├── service-worker.test.js     # staging, promotion et récupération du cache
     └── views-i18n.test.js         # rendu FR/EN des vues avec données synthétiques
 ```
 
