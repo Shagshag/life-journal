@@ -57,6 +57,8 @@ La réorganisation de l’ordre du jour (`POST /api/agenda/reorder`) et la créa
 
 Par défaut, le serveur n’écoute que sur `127.0.0.1` et aucune donnée n’est envoyée à un service distant. Les options réseau et IA cloud nécessitent une activation explicite.
 
+Les boutons de validation sont verrouillés pendant leur enregistrement et les erreurs sont affichées au lieu de laisser un rejet de promesse silencieux. Seule la réponse de rechargement la plus récente met à jour le journal affiché ; les réponses ou minuteurs obsolètes des réglages ne peuvent pas écraser une vue plus récente. Dans les recoupements, les variantes de casse sont regroupées sans altérer les textes contenant `|`, et le clic sur une décennie retrouve exactement les événements comptés.
+
 ### Confidentialité de l’IA
 
 Avec Ollama, le modèle local peut utiliser les noms, tags et émotions du journal pour proposer des correspondances, sans quitter la machine. Avec l’API Claude, seuls le texte de l’événement en cours, les règles génériques et la date du jour sont envoyés : aucun nom ou alias de personne, historique de tags ou d’émotions, année de naissance ou autre contenu du journal n’est inclus.
@@ -96,6 +98,7 @@ test/
     ├── server-persistence.test.js # concurrence, workflows atomiques, backups et fichiers
     ├── workflow-client.test.js    # workflows, durabilité et concurrence hors ligne
     ├── service-worker.test.js     # staging, promotion et récupération du cache
+    ├── frontend-correctness.test.js # rechargements, verrous, filtres et réponses obsolètes
     └── views-i18n.test.js         # rendu FR/EN des vues avec données synthétiques
 ```
 

@@ -70,6 +70,14 @@ When automated tests are present, run `npm test` before committing. Integration 
 - Keep offline results only for active callers. Distinguish timeouts from network loss and stop automatic synchronization after passphrase refusal until a manual retry.
 - Stage and validate the complete service-worker interface before promotion, keep a restorable backup during promotion, and never cache pairing or closed pages as the app shell.
 
+## Browser correctness
+
+- Apply only the latest reload response; suppress stale responses and failures without letting them overwrite newer state.
+- Lock form and settings controls while their mutation is pending, always release the lock, and surface failures instead of reporting success or leaving an unhandled rejection.
+- Invalidate asynchronous settings responses and timers when a newer render or request supersedes them.
+- Use structured maps and normalized keys for cross-reference aggregation; never concatenate user text with delimiter characters such as `|`.
+- Keep click-through filters consistent with the events counted in cross-reference tables.
+
 ## Browser performance
 
 - Coalesce high-frequency SVG redraws with `requestAnimationFrame`.

@@ -3,8 +3,15 @@
 
 RENDERERS.reglages = renderSettings;
 let codeTimer = null;
+let aiGeneration = 0;
+let backupsGeneration = 0;
+let phoneGeneration = 0;
 
 function renderSettings() {
+  aiGeneration += 1;
+  backupsGeneration += 1;
+  phoneGeneration += 1;
+  clearInterval(codeTimer);
   const r = state.journal.reglages;
   const local = state.context.local;
   app.innerHTML = `
@@ -50,45 +57,53 @@ function renderSettings() {
   </section>`;
 
   // ----- AI
-  app.querySelectorAll('[name="ia-mode"]').forEach(i => i.addEventListener('change', async () => {
-    await api('PUT', '/api/reglages', { ia: { mode: i.value } });
-    await reload();
-    app.querySelectorAll('.option-ia').forEach(l => l.classList.toggle('actif', l.querySelector('input').checked));
-    updateAiDetails();
-  }));
+  const modeInputs = [...app.querySelectorAll('[name="ia-mode"]')];
+  modeInputs.forEach((input) => input.addEventListener('change', () => withControlsLock(modeInputs, async () => {
+    try {
+      await api('PUT', '/api/reglages', { ia: { mode: input.value } });
+      await reload();
+      app.querySelectorAll('.option-ia').forEach((label) => label.classList.toggle('actif', label.querySelector('input').checked));
+      updateAiDetails();
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  })));
   updateAiDetails();
 
   // ----- birth year
   const yearInput = document.getElementById('annee-naissance');
-  yearInput.addEventListener('change', async () => {
+  yearInput.addEventListener('change', () => withButtonLock(yearInput, async () => {
     const v = yearInput.value.trim();
     const n = Number(v);
     const msg = document.getElementById('annee-msg');
     if (v && (!Number.isInteger(n) || n < 1900 || n > new Date().getFullYear())) { msg.textContent = translate("Année invalide."); return; }
-    await api('PUT', '/api/reglages', { anneeNaissance: v ? n : null });
-    await reload();
-    msg.textContent = v ? translate("✓ enregistrée") : translate("effacée");
-  });
+    try {
+      await api('PUT', '/api/reglages', { anneeNaissance: v ? n : null });
+      await reload();
+      msg.textContent = v ? translate("✓ enregistrée") : translate("effacée");
+    } catch (error) { msg.textContent = translate("Erreur : {{error}}", { error: error.message }); }
+  }));
 
   // ----- questions
-  document.getElementById('q-enregistrer').addEventListener('click', async () => {
+  document.getElementById('q-enregistrer').addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
     const qs = document.getElementById('questions').value.split('\n').map(s => s.trim()).filter(Boolean);
-    await api('PUT', '/api/reglages', { questions: qs });
-    await reload();
-    toast(translate("{{count}} question(s) enregistrée(s)", { count: qs.length }));
-  });
+    try {
+      await api('PUT', '/api/reglages', { questions: qs });
+      await reload();
+      toast(translate("{{count}} question(s) enregistrée(s)", { count: qs.length }));
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  }));
 
   updateBackups();
   if (local) updatePhone();
 }
 
 async function updateAiDetails() {
+  const generation = ++aiGeneration;
   const el = document.getElementById('ia-details');
   if (!el) return;
   const r = state.journal.reglages.ia;
   if (r.mode === 'off') { el.innerHTML = ''; return; }
   const status = await api('GET', '/api/ia/etat').catch(() => null);
-  if (!status || !document.contains(el)) return;
+  if (generation !== aiGeneration || !status || !document.contains(el)) return;
   // Response keys (disponible, modeles, cleConfiguree) are an API contract.
   if (r.mode === 'local') {
     el.innerHTML = status.local.disponible
@@ -107,8 +122,20 @@ async function updateAiDetails() {
          </ol>`;
     const modelSelect = el.querySelector('#ia-modele-local');
     if (modelSelect) {
-      if (!r.modeleLocal) { await api('PUT', '/api/reglages', { ia: { modeleLocal: modelSelect.value } }); await reload(); }
-      modelSelect.addEventListener('change', async () => { await api('PUT', '/api/reglages', { ia: { modeleLocal: modelSelect.value } }); await reload(); toast(translate("Modèle enregistré")); });
+      if (!r.modeleLocal) {
+        await withButtonLock(modelSelect, async () => {
+          try { await api('PUT', '/api/reglages', { ia: { modeleLocal: modelSelect.value } }); await reload(); }
+          catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+        });
+        if (generation !== aiGeneration || !document.contains(el)) return;
+      }
+      modelSelect.addEventListener('change', () => withButtonLock(modelSelect, async () => {
+        try {
+          await api('PUT', '/api/reglages', { ia: { modeleLocal: modelSelect.value } });
+          await reload();
+          toast(translate("Modèle enregistré"));
+        } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+      }));
     }
     el.querySelector('#ia-reverifier')?.addEventListener('click', updateAiDetails);
   } else {
@@ -123,27 +150,37 @@ async function updateAiDetails() {
       <p class="aide">${translate("Créez une clé sur {{console}} → API Keys. Elle est stockée sur ce PC dans {{dir}}, jamais dans les exports. Coût : une fraction de centime par fiche.", { console: '<b>console.anthropic.com</b>', dir: '<code>data/prive/</code>' })}</p>` : ''}
       <label for="ia-modele-cloud">${esc(translate("Modèle"))}</label>
       <input type="text" id="ia-modele-cloud" value="${esc(r.modeleCloud || 'claude-opus-5-5')}" style="max-width:260px" ${local ? '' : 'disabled'}>`;
-    el.querySelector('#ia-cle-ok')?.addEventListener('click', async () => {
+    el.querySelector('#ia-cle-ok')?.addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
       const key = el.querySelector('#ia-cle').value.trim();
       if (!key) return;
       // Request key « cle » is an API contract.
-      await api('PUT', '/api/ia/cle', { cle: key });
-      toast(translate("Clé API enregistrée")); updateAiDetails();
-    });
-    el.querySelector('#ia-cle-suppr')?.addEventListener('click', async () => {
+      try {
+        await api('PUT', '/api/ia/cle', { cle: key });
+        toast(translate("Clé API enregistrée")); updateAiDetails();
+      } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+    }));
+    el.querySelector('#ia-cle-suppr')?.addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
       if (!confirm(translate("Supprimer la clé API de ce PC ?"))) return;
-      await api('DELETE', '/api/ia/cle'); toast(translate("Clé supprimée")); updateAiDetails();
-    });
-    el.querySelector('#ia-modele-cloud')?.addEventListener('change', async (e) => {
-      await api('PUT', '/api/reglages', { ia: { modeleCloud: e.target.value.trim() || 'claude-opus-5-5' } }); await reload(); toast(translate("Modèle enregistré"));
-    });
+      try {
+        await api('DELETE', '/api/ia/cle'); toast(translate("Clé supprimée")); updateAiDetails();
+      } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+    }));
+    el.querySelector('#ia-modele-cloud')?.addEventListener('change', (e) => withButtonLock(e.currentTarget, async () => {
+      try {
+        await api('PUT', '/api/reglages', { ia: { modeleCloud: e.target.value.trim() || 'claude-opus-5-5' } });
+        await reload();
+        toast(translate("Modèle enregistré"));
+      } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+    }));
   }
 }
 
 async function updateBackups() {
+  const generation = ++backupsGeneration;
   const el = document.getElementById('sauv-liste');
   if (!el) return;
   const list = await api('GET', '/api/sauvegardes').catch(() => []);
+  if (generation !== backupsGeneration || !document.contains(el)) return;
   const local = state.context.local;
   // Response keys (nom, taille, date) are an API contract.
   el.innerHTML = `
@@ -153,25 +190,30 @@ async function updateBackups() {
         <td>${(s.taille / 1024).toFixed(0)} ${esc(translate("Ko"))}</td>
         ${local ? `<td><button class="action secondaire petit" data-restaurer="${esc(s.nom)}">${esc(translate("Restaurer"))}</button></td>` : ''}</tr>`).join('')}</table>`
       : `<p class="muted">${esc(translate("Aucune copie pour l’instant."))}</p>`}`;
-  el.querySelector('#sauv-maintenant')?.addEventListener('click', async () => {
-    await api('POST', '/api/sauvegardes'); toast(translate("Copie faite")); updateBackups();
-  });
-  el.querySelectorAll('[data-restaurer]').forEach(b => b.addEventListener('click', async () => {
-    if (!confirm(translate("Revenir au journal de la copie « {{name}} » ?\n\nL’état actuel est d’abord sauvegardé, vous pourrez y revenir.", { name: b.dataset.restaurer }))) return;
-    await api('POST', `/api/sauvegardes/${encodeURIComponent(b.dataset.restaurer)}/restaurer`);
-    await reload();
-    toast(translate("Journal restauré"));
-    updateBackups();
+  el.querySelector('#sauv-maintenant')?.addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
+    try {
+      await api('POST', '/api/sauvegardes'); toast(translate("Copie faite")); updateBackups();
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
   }));
+  el.querySelectorAll('[data-restaurer]').forEach((button) => button.addEventListener('click', () => withButtonLock(button, async () => {
+    if (!confirm(translate("Revenir au journal de la copie « {{name}} » ?\n\nL’état actuel est d’abord sauvegardé, vous pourrez y revenir.", { name: button.dataset.restaurer }))) return;
+    try {
+      await api('POST', `/api/sauvegardes/${encodeURIComponent(button.dataset.restaurer)}/restaurer`);
+      await reload();
+      toast(translate("Journal restauré"));
+      updateBackups();
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  })));
 }
 
 async function updatePhone() {
+  const generation = ++phoneGeneration;
   const el = document.getElementById('tel-corps');
   if (!el) return;
   clearInterval(codeTimer);
   // Response keys (reseau, actif, erreur, adresses, appareils, expire) are an API contract.
   const a = await api('GET', '/api/acces').catch((e) => ({ erreur: e.message }));
-  if (!document.contains(el)) return;
+  if (generation !== phoneGeneration || !document.contains(el)) return;
   const url = (ip) => `http://${ip}:${a.port}`;
   const wifi = (a.adresses || []).filter(x => x.type === 'local');
   const ts = (a.adresses || []).filter(x => x.type === 'tailscale');
@@ -201,15 +243,18 @@ async function updatePhone() {
         <button class="action danger petit" data-revoquer="${x.id}">${esc(translate("Retirer"))}</button></div>`).join('')}</div>`
         : `<p class="muted">${esc(translate("Aucun appareil pour l’instant."))}</p>`}` : `<p class="muted">${esc(translate("Désactivé : rien n’est accessible depuis le réseau."))}</p>`}`;
 
-  el.querySelector('#tel-actif').addEventListener('change', async (e) => {
-    await api('PUT', '/api/reglages', { acces: { reseau: e.target.checked } });
-    await reload();
-    setTimeout(updatePhone, 300);
-  });
+  el.querySelector('#tel-actif').addEventListener('change', (e) => withButtonLock(e.currentTarget, async () => {
+    try {
+      await api('PUT', '/api/reglages', { acces: { reseau: e.target.checked } });
+      await reload();
+      setTimeout(() => { if (generation === phoneGeneration) updatePhone(); }, 300);
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  }));
   const showCode = (c) => {
     const zone = el.querySelector('#tel-code');
     if (!zone) return;
     const update = () => {
+      if (generation !== phoneGeneration) { clearInterval(codeTimer); return; }
       const remaining = Math.max(0, Math.round((c.expire - Date.now()) / 1000));
       if (!remaining) { clearInterval(codeTimer); updatePhone(); return; }
       zone.innerHTML = `<div class="code-appairage">${c.code.slice(0, 3)} ${c.code.slice(3)}</div>
@@ -217,13 +262,23 @@ async function updatePhone() {
       zone.querySelector('#tel-fini').addEventListener('click', () => { clearInterval(codeTimer); updatePhone(); });
     };
     update();
-    codeTimer = setInterval(() => { if (!document.contains(zone)) return clearInterval(codeTimer); update(); }, 1000);
+    codeTimer = setInterval(() => {
+      if (generation !== phoneGeneration || !document.contains(zone)) return clearInterval(codeTimer);
+      update();
+    }, 1000);
   };
   if (a.code) showCode(a.code);
-  el.querySelector('#tel-gen')?.addEventListener('click', async () => showCode(await api('POST', '/api/acces/code')));
-  el.querySelectorAll('[data-revoquer]').forEach(b => b.addEventListener('click', async () => {
-    if (!confirm(translate("Retirer cet appareil ? Il devra être appairé à nouveau."))) return;
-    await api('DELETE', '/api/acces/appareils/' + b.dataset.revoquer);
-    updatePhone();
+  el.querySelector('#tel-gen')?.addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
+    try {
+      const code = await api('POST', '/api/acces/code');
+      if (generation === phoneGeneration) showCode(code);
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
   }));
+  el.querySelectorAll('[data-revoquer]').forEach((button) => button.addEventListener('click', () => withButtonLock(button, async () => {
+    if (!confirm(translate("Retirer cet appareil ? Il devra être appairé à nouveau."))) return;
+    try {
+      await api('DELETE', '/api/acces/appareils/' + button.dataset.revoquer);
+      updatePhone();
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  })));
 }

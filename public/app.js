@@ -3,7 +3,7 @@
 'use strict';
 
 // ---------- global state ----------
-const EMPTY_FILTERS = { q: '', person: '', tag: '', emotion: '', precision: '', status: '', yearMin: '', yearMax: '' };
+const EMPTY_FILTERS = { q: '', person: '', tag: '', emotion: '', precision: '', status: '', yearMin: '', yearMax: '', decade: '' };
 const state = {
   journal: { persons: [], events: [], seances: [], chapitres: [], humeurs: [], reglages: {} },
   context: { local: true },      // local = opened from the PC (otherwise: paired phone)
@@ -87,9 +87,30 @@ function flashSaved() {
   clearTimeout(flashTimer);
   flashTimer = setTimeout(() => { saveState.textContent = translate("● local"); saveState.classList.remove('saved'); }, 2500);
 }
+let reloadGeneration = 0;
 async function reload() {
-  state.journal = await api('GET', '/api/journal');
-  updateDatalists();
+  const generation = ++reloadGeneration;
+  try {
+    const journal = await api('GET', '/api/journal');
+    if (generation !== reloadGeneration) return state.journal;
+    state.journal = journal;
+    updateDatalists();
+    return state.journal;
+  } catch (error) {
+    if (generation === reloadGeneration) throw error;
+    return state.journal;
+  }
+}
+async function withControlsLock(controls, operation) {
+  const list = [...controls];
+  if (list.some((control) => control.disabled)) return undefined;
+  list.forEach((control) => { control.disabled = true; });
+  try { return await operation(); }
+  finally { list.forEach((control) => { control.disabled = false; }); }
+}
+function withButtonLock(button, operation) {
+  if (!button) return operation();
+  return withControlsLock([button], operation);
 }
 function refresh() {
   if (state.refreshView) state.refreshView(); else route();
@@ -184,19 +205,21 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function splitCommas(s) { return s.split(',').map(x => x.trim()).filter(Boolean); }
+function normalizedText(value) { return String(value ?? '').trim().toLowerCase(); }
 function dedupe(list) {
   const seen = new Set();
-  return list.filter(x => { const k = x.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+  return list.filter(x => { const k = normalizedText(x); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
 // ---------- shared filtering ----------
 function passesFilters(ev, f) {
   if (f.person && !(ev.personnes || []).includes(f.person)) return false;
-  if (f.tag && !(ev.tags || []).map(t => t.toLowerCase()).includes(f.tag.toLowerCase())) return false;
-  if (f.emotion && !(ev.emotions || []).some(e => e.nom.toLowerCase() === f.emotion.toLowerCase())) return false;
+  if (f.tag && !(ev.tags || []).some((tag) => normalizedText(tag) === normalizedText(f.tag))) return false;
+  if (f.emotion && !(ev.emotions || []).some((emotion) => normalizedText(emotion.nom) === normalizedText(f.emotion))) return false;
   if (f.precision && (ev.debut?.precision || 'inconnue') !== f.precision) return false;
   if (f.status && (f.status === ONGOING) !== isOngoing(ev)) return false;
   const s = evSpan(ev);
+  if (f.decade && (!s.known || decade(s.inf) !== Number(f.decade))) return false;
   if (f.yearMin) {
     if (!s.known) return false;
     if (new Date(s.sup).getFullYear() < Number(f.yearMin)) return false;
@@ -216,7 +239,7 @@ function passesFilters(ev, f) {
 }
 function describeFilters(f) {
   return [f.q && translate("texte « {{query}} »", { query: f.q }), f.person && personName(f.person), f.tag && `#${f.tag}`, f.emotion,
-    f.precision && PRECISION_LABELS[f.precision], f.status && STATUS_LABELS[f.status], f.yearMin && translate("à partir de {{yearMin}}", { yearMin: f.yearMin }), f.yearMax && translate("jusqu’à {{yearMax}}", { yearMax: f.yearMax })]
+    f.precision && PRECISION_LABELS[f.precision], f.status && STATUS_LABELS[f.status], f.decade && translate("années {{decade}}", { decade: f.decade }), f.yearMin && translate("à partir de {{yearMin}}", { yearMin: f.yearMin }), f.yearMax && translate("jusqu’à {{yearMax}}", { yearMax: f.yearMax })]
     .filter(Boolean).join(', ');
 }
 function showInSearch(filters) {
@@ -964,21 +987,27 @@ function renderQuickEntry() {
 
   $('form-rapide').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const form = e.currentTarget;
     const d = readQuickEntry();
     if (!d.titre) { $('q-msg').textContent = translate("Donnez au moins un titre."); $('q-titre').focus(); return; }
     $('q-msg').textContent = '';
-    try {
-      for (const name of d.newPersons) d.personnes.push((await api('POST', '/api/persons', { nom: name })).id);
-      delete d.newPersons;
-      const created = await api('POST', '/api/events', d);
-      await reload();
-      e.target.reset();
-      $('q-int-val').textContent = '5';
-      suggestions();
-      renderLatest();
-      $('q-titre').focus();
-      toast(translate("« {{title}} » enregistré", { title: created.titre }), { label: translate("Compléter"), fn: () => { const ev = findEvent(created.id); if (ev) openEditor(ev); } });
-    } catch (err) { $('q-msg').textContent = translate("Erreur : {{error}}", { error: err.message }); }
+    await withButtonLock(form.querySelector('[type="submit"]'), async () => {
+      try {
+        for (const name of d.newPersons) d.personnes.push((await api('POST', '/api/persons', { nom: name })).id);
+        delete d.newPersons;
+        const created = await api('POST', '/api/events', d);
+        await reload();
+        form.reset();
+        $('q-int-val').textContent = '5';
+        suggestions();
+        renderLatest();
+        $('q-titre').focus();
+        toast(translate("« {{title}} » enregistré", { title: created.titre }), { label: translate("Compléter"), fn: () => { const ev = findEvent(created.id); if (ev) openEditor(ev); } });
+      } catch (err) {
+        try { await reload(); } catch { /* keep the original error visible */ }
+        $('q-msg').textContent = translate("Erreur : {{error}}", { error: err.message });
+      }
+    });
   });
 
   $('btn-complet').addEventListener('click', () => {
@@ -1039,6 +1068,8 @@ function renderSearch() {
     for (const [id, key] of FIELDS) {
       const el = document.getElementById(id);
       state.filters[key] = el.value;
+      // An explicit year bound replaces an implicit decade chosen in cross-references.
+      if ((id === 'rf-amin' || id === 'rf-amax') && el.value) state.filters.decade = '';
       if (id !== 'rf-q') el.classList.toggle('actif', !!el.value);
     }
     const results = state.journal.events.filter(ev => passesFilters(ev, state.filters)).sort(byChrono);
@@ -1088,11 +1119,16 @@ function renderPersons() {
     if (!name) { document.getElementById('np-nom').focus(); return; }
     if (state.journal.persons.some(x => x.nom.toLowerCase() === name.toLowerCase())
       && !confirm(translate("Une personne nommée « {{name}} » existe déjà. L’ajouter quand même ?", { name }))) return;
-    await api('POST', '/api/persons', { nom: name, alias: document.getElementById('np-alias').value.trim(), note: '' });
-    await reload();
-    renderPersons();
-    toast(translate("{{name}} ajouté(e)", { name }));
-    document.getElementById('np-nom').focus();
+    const form = e.currentTarget;
+    await withButtonLock(form.querySelector('[type="submit"]'), async () => {
+      try {
+        await api('POST', '/api/persons', { nom: name, alias: document.getElementById('np-alias').value.trim(), note: '' });
+        await reload();
+        renderPersons();
+        toast(translate("{{name}} ajouté(e)", { name }));
+        document.getElementById('np-nom').focus();
+      } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+    });
   });
 }
 
@@ -1133,70 +1169,95 @@ function renderPersonSheet(pid) {
     e.preventDefault();
     const name = document.getElementById('fp-nom').value.trim();
     if (!name) { toast(translate("Le nom ne peut pas être vide")); return; }
-    await api('PUT', '/api/persons/' + pid, {
-      nom: name, alias: document.getElementById('fp-alias').value.trim(), note: document.getElementById('fp-note').value,
+    const form = e.currentTarget;
+    await withButtonLock(form.querySelector('[type="submit"]'), async () => {
+      try {
+        await api('PUT', '/api/persons/' + pid, {
+          nom: name, alias: document.getElementById('fp-alias').value.trim(), note: document.getElementById('fp-note').value,
+        });
+        await reload();
+        document.getElementById('fp-titre').textContent = name;
+        updateEvents();
+        toast(translate("Fiche enregistrée"));
+      } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
     });
-    await reload();
-    document.getElementById('fp-titre').textContent = name;
-    updateEvents();
-    toast(translate("Fiche enregistrée"));
   });
   document.getElementById('fp-nouvel').addEventListener('click', () => openEditor(null, { personnes: [pid] }));
-  document.getElementById('fp-suppr').addEventListener('click', async () => {
+  document.getElementById('fp-suppr').addEventListener('click', (e) => withButtonLock(e.currentTarget, async () => {
     if (!confirm(translate("Supprimer {{name}} ? Ses événements sont conservés.", { name: p.nom }))) return;
-    await api('DELETE', '/api/persons/' + pid);
-    await reload();
-    location.hash = '#/personnes';
-    toast(translate("{{name}} supprimé(e)", { name: p.nom }), { label: translate("Annuler"), fn: async () => {
-      await api('POST', '/api/persons', p);
+    try {
+      await api('DELETE', '/api/persons/' + pid);
       await reload();
-      refresh();
-      toast(translate("Personne restaurée"));
-    } });
-  });
+      location.hash = '#/personnes';
+      toast(translate("{{name}} supprimé(e)", { name: p.nom }), { label: translate("Annuler"), fn: async () => {
+        await api('POST', '/api/persons', p);
+        await reload();
+        refresh();
+        toast(translate("Personne restaurée"));
+      } });
+    } catch (error) { toast(translate("Erreur : {{error}}", { error: error.message })); }
+  }));
 }
 
 // =====================================================================
 // VIEW 5 — CROSS-REFERENCES
 // =====================================================================
+function crossReferenceData(evs) {
+  const matrix = new Map();
+  const personEmotion = new Map();
+  const tagDecade = new Map();
+  for (const e of evs) {
+    const eventPersons = new Set(e.personnes || []);
+    const eventTags = new Map((e.tags || []).map((tag) => [normalizedText(tag), tag]));
+    const eventEmotions = new Map((e.emotions || []).map((emotion) => [normalizedText(emotion.nom), emotion.nom]));
+    const span = evSpan(e);
+    const dec = span.known ? decade(span.inf) : null;
+    for (const [key, label] of eventTags) {
+      let entry = matrix.get(key);
+      if (!entry) { entry = { label, persons: new Map() }; matrix.set(key, entry); }
+      for (const pid of eventPersons) entry.persons.set(pid, (entry.persons.get(pid) || 0) + 1);
+      if (dec !== null) {
+        let decades = tagDecade.get(key);
+        if (!decades) { decades = { label, values: new Map() }; tagDecade.set(key, decades); }
+        decades.values.set(dec, (decades.values.get(dec) || 0) + 1);
+      }
+    }
+    for (const pid of eventPersons) {
+      let emotions = personEmotion.get(pid);
+      if (!emotions) { emotions = new Map(); personEmotion.set(pid, emotions); }
+      for (const [key, label] of eventEmotions) {
+        const entry = emotions.get(key) || { label, count: 0 };
+        entry.count += 1;
+        emotions.set(key, entry);
+      }
+    }
+  }
+  const tagEntries = [...matrix.values()].sort((a, b) => a.label.localeCompare(b.label, getCurrentLanguage()));
+  const topPersonEmotion = [...personEmotion].flatMap(([p, emotions]) =>
+    [...emotions.values()].map((entry) => ({ p, em: entry.label, n: entry.count })))
+    .filter((x) => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 12);
+  const topTagDecade = [...tagDecade.values()].flatMap((entry) =>
+    [...entry.values].map(([d, n]) => ({ t: entry.label, d, n })))
+    .filter((x) => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 12);
+  return { tagEntries, topPersonEmotion, topTagDecade };
+}
+
 function renderCrossRefs() {
   const evs = state.journal.events;
   const persons = sortedPersons();
-  const tags = [...allTags()].sort((a, b) => a.localeCompare(b, getCurrentLanguage()));
+  const { tagEntries, topPersonEmotion, topTagDecade } = crossReferenceData(evs);
 
   // tag x person matrix
   let matrix = '<table class="matrice"><tr><th>tag \\ personne</th>' +
     persons.map(p => `<th>${esc(p.nom)}</th>`).join('') + '</tr>';
-  for (const t of tags) {
+  for (const entry of tagEntries) {
+    const t = entry.label;
     matrix += `<tr><th>${esc(t)}</th>` + persons.map(p => {
-      const n = evs.filter(e => (e.tags || []).includes(t) && (e.personnes || []).includes(p.id)).length;
+      const n = entry.persons.get(p.id) || 0;
       return n ? `<td class="cliquable" data-tag="${esc(t)}" data-pers="${p.id}" title="${esc(translate("Voir ces {{count}} événement(s)", { count: n }))}">${n}</td>` : '<td class="zero">·</td>';
     }).join('') + '</tr>';
   }
   matrix += '</table>';
-
-  // person x emotion co-occurrence
-  const personEmotionMap = new Map();
-  for (const e of evs) for (const p of (e.personnes || [])) for (const em of (e.emotions || [])) {
-    const k = p + '|' + em.nom;
-    personEmotionMap.set(k, (personEmotionMap.get(k) || 0) + 1);
-  }
-  const topPersonEmotion = [...personEmotionMap.entries()].map(([k, n]) => { const [p, em] = k.split('|'); return { p, em, n }; })
-    .filter(x => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 12);
-
-  // tag x decade co-occurrence
-  const tagDecadeMap = new Map();
-  for (const e of evs) {
-    const s = evSpan(e);
-    if (!s.known) continue;
-    const dec = decade(s.inf);
-    for (const t of (e.tags || [])) {
-      const k = t + '|' + dec;
-      tagDecadeMap.set(k, (tagDecadeMap.get(k) || 0) + 1);
-    }
-  }
-  const topTagDecade = [...tagDecadeMap.entries()].map(([k, n]) => { const [t, d] = k.split('|'); return { t, d, n }; })
-    .filter(x => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, 12);
 
   // clusters of linked events
   const adjacency = new Map(evs.map(e => [e.id, new Set()]));
@@ -1220,7 +1281,7 @@ function renderCrossRefs() {
   app.innerHTML = `
   <div class="entete-vue"><h2>${esc(translate("Recoupements"))}</h2><span class="muted">${esc(translate("Cliquez sur un chiffre ou une ligne pour voir les événements correspondants."))}</span></div>
   <div class="panneau"><h3 style="margin-top:0">${esc(translate("Matrice tag × personne (nombre d’événements communs)"))}</h3>
-    ${tags.length && persons.length ? `<div class="defilement-x">${matrix}</div>` : `<p class="muted">${esc(translate("Pas assez de données."))}</p>`}</div>
+    ${tagEntries.length && persons.length ? `<div class="defilement-x">${matrix}</div>` : `<p class="muted">${esc(translate("Pas assez de données."))}</p>`}</div>
   <div class="ligne" style="align-items:flex-start">
     <div class="panneau" style="flex:1"><h3 style="margin-top:0">${esc(translate("Co-occurrences fréquentes : personne + émotion"))}</h3>
       ${topPersonEmotion.length ? `<table class="matrice"><tr><th>${esc(translate("personne"))}</th><th>${esc(translate("émotion"))}</th><th>${esc(translate("nb"))}</th></tr>` +
@@ -1238,8 +1299,7 @@ function renderCrossRefs() {
   app.querySelectorAll('.cliquable').forEach(el => el.addEventListener('click', () => {
     const d = el.dataset;
     showInSearch({
-      tag: d.tag || '', person: d.pers || '', emotion: d.emo || '',
-      yearMin: d.dec || '', yearMax: d.dec ? String(Number(d.dec) + 9) : '',
+      tag: d.tag || '', person: d.pers || '', emotion: d.emo || '', decade: d.dec || '',
     });
   }));
   app.querySelectorAll('.lien-ev').forEach(a => {

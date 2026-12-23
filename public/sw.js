@@ -11,7 +11,7 @@
    a versioned protocol with separately-cached files: do not rename. */
 'use strict';
 
-const CACHE_VERSION = 8;
+const CACHE_VERSION = 9;
 const CACHE = 'me-interface-v' + CACHE_VERSION;
 const STAGING = CACHE + '-staging';
 const BACKUP = CACHE + '-backup';

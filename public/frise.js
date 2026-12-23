@@ -422,11 +422,15 @@ function renderChapters() {
     if (!start || (endInput && !end)) { msg.textContent = translate('Dates attendues : une année (2008), un mois (2008-09) ou une date (2008-09-01).'); return; }
     if (end && end < start) { msg.textContent = translate('La fin est avant le début.'); return; }
     const data = { nom: name, debut: start, fin: end, couleur: el.querySelector('[name="ch-coul"]:checked')?.value || defaultColor };
-    if (c) await api('PUT', '/api/chapitres/' + c.id, data); else await api('POST', '/api/chapitres', data);
-    await reload();
-    editedChapterId = null;
-    renderChapters(); state.timeline.redraw?.();
-    toast(c ? translate('Chapitre modifié') : translate('Chapitre « {{name}} » ajouté', { name }));
+    await withButtonLock(el.querySelector('[type="submit"]'), async () => {
+      try {
+        if (c) await api('PUT', '/api/chapitres/' + c.id, data); else await api('POST', '/api/chapitres', data);
+        await reload();
+        editedChapterId = null;
+        renderChapters(); state.timeline.redraw?.();
+        toast(c ? translate('Chapitre modifié') : translate('Chapitre « {{name}} » ajouté', { name }));
+      } catch (error) { msg.textContent = translate('Erreur : {{error}}', { error: error.message }); }
+    });
   });
   el.querySelector('#ch-annuler')?.addEventListener('click', () => { editedChapterId = null; renderChapters(); });
   el.querySelector('#ch-suppr')?.addEventListener('click', async () => {

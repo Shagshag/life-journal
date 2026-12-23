@@ -84,7 +84,8 @@ function loadWorker(fetchImpl) {
   const interfaces = vm.runInContext('INTERFACE', context);
   const cacheName = vm.runInContext('CACHE', context);
   const stagingName = vm.runInContext('STAGING', context);
-  return { context, listeners, caches, flags, interfaces, cacheName, stagingName };
+  const cacheVersion = vm.runInContext('CACHE_VERSION', context);
+  return { context, listeners, caches, flags, interfaces, cacheName, stagingName, cacheVersion };
 }
 
 async function dispatch(worker, type, event = {}) {
@@ -113,7 +114,8 @@ test('install stages a complete interface and activate promotes it before deleti
   const worker = loadWorker(async (url) => appResponse(url));
   await seedCache(worker, 'me-interface-v7', 'old');
   await seedCache(worker, 'foreign-cache', 'foreign');
-  await seedCache(worker, 'me-interface-v9-staging', 'future');
+  const futureName = 'me-interface-v' + (worker.cacheVersion + 1) + '-staging';
+  await seedCache(worker, futureName, 'future');
   await dispatch(worker, 'install');
   assert.equal(worker.flags.skipped, true);
   const staging = await worker.caches.open(worker.stagingName);
@@ -124,7 +126,7 @@ test('install stages a complete interface and activate promotes it before deleti
   for (const url of worker.interfaces) assert.ok(await current.match(url));
   assert.equal(worker.caches.stores.has('me-interface-v7'), false);
   assert.equal(worker.caches.stores.has('foreign-cache'), true);
-  assert.equal(worker.caches.stores.has('me-interface-v9-staging'), true);
+  assert.equal(worker.caches.stores.has(futureName), true);
   assert.equal(worker.caches.stores.has(worker.stagingName), false);
   assert.equal(worker.flags.claimed, true);
 });
